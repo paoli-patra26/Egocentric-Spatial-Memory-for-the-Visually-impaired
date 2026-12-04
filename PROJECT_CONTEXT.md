@@ -20,15 +20,34 @@ Architecture: `Egocentric Spatial Memory System — Architecture and Two-Account
 | Root prototype files, `webapp/` | Nobody | Read and import only; do not edit during the 2 days |
 | `PROJECT_CONTEXT.md` | Both | Each person appends only to their own section |
 
-## Branches
+## Repository and branches
 
-One shared folder, so both people work on `main`. Never run `git checkout`/`git switch`:
-it changes files under the other person.
+Remote: https://github.com/paoli-patra26/Egocentric-Spatial-Memory-for-the-Visually-impaired
+Each person works on their own laptop with their own clone, on their own branch.
 
-- Stage only your own paths: `git add perception/` (A) or `git add memory/` (B). Never `git add -A` or `git add .`.
-- Commit at checkpoints and after each finished task, with a prefix: `A:` or `B:`.
-- `shared/` and this file: commit together after both agree.
-- `a/perception` and `b/memory` exist but are unused while you share one folder.
+| Branch | Who | Rule |
+| --- | --- | --- |
+| `main` | Both | Always runnable. Changed only by merging a branch at a checkpoint |
+| `a/perception` | Person A | Only `perception/` (and `shared/` after agreement) |
+| `b/memory` | Person B | Only `memory/` (and `shared/` after agreement) |
+
+**First-time setup (Person A)**
+
+1. Accept the GitHub collaborator invite.
+2. `git clone https://github.com/paoli-patra26/Egocentric-Spatial-Memory-for-the-Visually-impaired.git`
+3. `git switch a/perception`
+4. Use your GitHub noreply email for this repo: `git config user.email "<id>+<username>@users.noreply.github.com"`
+   (find it at github.com/settings/emails; private emails are blocked on push).
+5. Get the model files from Person B (not in git): `yolo_world_ego.pt`, `yolo26n.pt`, `weights/clip/ViT-B-32.pt`.
+
+**Daily loop**
+
+- Start: `git pull` on your branch, then `git merge origin/main` to pick up merged work.
+- Commit small and often, prefix `A:` or `B:`; stage only your folder (`git add perception/` or `git add memory/`).
+- Push your branch: `git push`.
+- At a checkpoint: open a pull request from your branch into `main`; the other person glances at it, then merge.
+- `shared/` changes: agree first, make them on one branch only, merge into `main`, and the other person merges `main` into their branch.
+- Never force-push, never rewrite pushed history, never commit databases, weights, videos, photos or PDFs.
 
 ## Safety rules
 
@@ -45,6 +64,8 @@ it changes files under the other person.
 | 2026-12-04 | Continue from the existing prototype; replace offline orchestration with a live pipeline | Graph memory, VLM client and trigger already work |
 | 2026-12-04 | Git initialized; baseline commit of the prototype | Two people share one folder |
 | 2026-12-04 | One shared folder on `main`, no worktrees; each person stages only their own folder | Keep setup simple for 2 days |
+| 2026-12-04 | Superseded: separate laptops, one GitHub repo, a branch per person, merge to `main` at checkpoints | Person A works from her own laptop |
+| 2026-12-04 | Photos, PDFs and private emails kept out of the public repo | Repo is public |
 
 ## Open decisions (hour 1)
 
