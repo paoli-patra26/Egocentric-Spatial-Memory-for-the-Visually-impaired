@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0",
+  "msg_id": "ev-0087",
+  "msg_type": "event",
+  "session_id": "run-20261204-testvideo-01",
+  "source": {"module": "perception", "component": "event_engine", "model": "rules-v1"},
+  "video_t_s": 12.46,
+  "t_capture_mono_ns": 83224393000000,
+  "t_sent_wall": "2026-12-04T16:40:12.500Z",
+  "event_type": "object_disappeared",
+  "dedup_key": "obj_bottle_01|object_disappeared|unknown",
+  "objects": ["obj_bottle_01"],
+  "priority": 0.8,
+  "from_location": {"location_id": "unknown", "relation": "UNKNOWN", "basis": "unknown"},
+  "to_location": {"location_id": "unknown", "relation": "UNKNOWN", "basis": "unknown"},
+  "frame_refs": [{"frame_id": 370}, {"frame_id": 374}],
+  "evidence": {"track_id": 17, "track_end": "left_view", "frames_missing": 12},
+  "vlm_requested": true
+}
