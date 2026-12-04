@@ -1,0 +1,210 @@
+VARIANT A (MAIN, real VLM, scene_continuity=False) -- graph memory
+======================================================================
+NODES:
+  obj:keychain | OBJECT | keychain | 2026-10-29T17:18:04+05:30 | None | None | None
+  loc:left_side_of_the_desk | LOCATION | left side of the desk | 2026-10-29T17:18:04+05:30 | None | None | None
+  obs:1 | OBSERVATION | keychain @ left side of the desk | 2026-10-29T17:18:04+05:30 | 0.5 | vlm_image | 1
+  obj:notebook | OBJECT | notebook | 2026-10-29T17:18:04+05:30 | None | None | None
+  loc:center_right_part_of_the_table | LOCATION | center-right part of the table | 2026-10-29T17:18:04+05:30 | None | None | None
+  obs:2 | OBSERVATION | notebook @ center-right part of the table | 2026-10-29T17:18:04+05:30 | 0.5 | vlm_image | 2
+  obj:book | OBJECT | book | 2026-10-29T17:18:04+05:30 | None | None | None
+  loc:on_the_table | LOCATION | on the table | 2026-10-29T17:18:04+05:30 | None | None | None
+  obs:3 | OBSERVATION | book @ on the table | 2026-10-29T17:18:04+05:30 | 0.5 | vlm_image | 3
+  obj:bottle | OBJECT | bottle | 2026-10-29T17:18:05+05:30 | None | None | None
+  loc:in_hand_of_person_standing_next_to_the_table | LOCATION | in hand of person standing next to the table | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:4 | OBSERVATION | bottle @ in hand of person standing next to the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 4
+  obj:black_water_bottle | OBJECT | black water bottle | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:5 | OBSERVATION | black water bottle @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 5
+  obj:glasses_case | OBJECT | glasses case | 2026-10-29T17:18:05+05:30 | None | None | None
+  loc:in_front_of_shelf | LOCATION | in front of shelf | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:6 | OBSERVATION | glasses case @ in front of shelf | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 6
+  obs:7 | OBSERVATION | book @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 7
+  obs:8 | OBSERVATION | notebook @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 8
+EDGES:
+  obj:keychain -[HAS_OBSERVATION]-> obs:1
+  obs:1 -[OBSERVED_AT]-> loc:left_side_of_the_desk
+  obj:notebook -[HAS_OBSERVATION]-> obs:2
+  obs:2 -[OBSERVED_AT]-> loc:center_right_part_of_the_table
+  obj:book -[HAS_OBSERVATION]-> obs:3
+  obs:3 -[OBSERVED_AT]-> loc:on_the_table
+  obj:bottle -[HAS_OBSERVATION]-> obs:4
+  obs:4 -[OBSERVED_AT]-> loc:in_hand_of_person_standing_next_to_the_table
+  obj:black_water_bottle -[HAS_OBSERVATION]-> obs:5
+  obs:5 -[OBSERVED_AT]-> loc:on_the_table
+  obj:glasses_case -[HAS_OBSERVATION]-> obs:6
+  obs:6 -[OBSERVED_AT]-> loc:in_front_of_shelf
+  obj:book -[HAS_OBSERVATION]-> obs:7
+  obs:7 -[OBSERVED_AT]-> loc:on_the_table
+  obj:notebook -[HAS_OBSERVATION]-> obs:8
+  obs:8 -[OBSERVED_AT]-> loc:on_the_table
+FLAT TABLE observations:
+  1 | keychain with keys | left side of the desk | A small keychain is placed on a wooden surface. | vlm_image
+  2 | notebook | center-right part of the table | An open notebook lies flat with its cover facing up, displaying colorful patterns and text. | vlm_image
+  3 | book | on the table | A book with a blue cover and white text on it. | vlm_image
+  4 | bottle | in hand of person standing next to the table | A dark-colored bottle, possibly containing water or another liquid | vlm_image
+  5 | black water bottle | on the table | A black, cylindrical object with a lid and handle. | vlm_image
+  6 | glasses case | in front of shelf | A small rectangular box containing eyeglasses or glasses cases. | vlm_image
+  7 | book | on the table | A book with a blue cover and white pages is placed on top of another stack of books. | vlm_image
+  8 | notebook | on the table | An open notebook lies next to the stacked books, showing its blank pages inside. | vlm_image
+
+QUERY: 'Where was the black water bottle last observed?' -> recall_object('black water bottle')
+
+=== Graph Spatial Memory Recall ===
+Object: black water bottle (obj:black_water_bottle)
+Last observed location: on the table
+Newly observed location: None (only one location recorded so far)
+Suspected movement: No unconfirmed movement after latest observation
+Destination status: No movement pending; last known location is from latest observation
+Freshness tier: fresh
+Effective confidence (heuristic): 0.5 (recorded: 0.5)
+Latest description: A black, cylindrical object with a lid and handle.
+Latest timestamp: 2026-10-29T17:18:05+05:30
+Observation age: 0 seconds ago
+Evidence type: vlm_image
+Source record ID: 5
+Total observations in history: 1
+
+Note: This result is based on historical observations in the spatial memory graph (with heuristic freshness/confidence weighting), not confirmation that the object is currently present at this location.
+
+QUERY: recall_object('bottle')
+
+Multiple objects match "bottle". Please enter a more specific object name:
+- black water bottle
+- bottle
+
+
+VARIANT B (EXPERIMENTAL, real VLM, scene_continuity=True) -- graph memory
+======================================================================
+NODES:
+  obj:keychain | OBJECT | keychain | 2026-10-29T17:18:05+05:30 | None | None | None
+  loc:left_side_of_the_desk | LOCATION | left side of the desk | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:1 | OBSERVATION | keychain @ left side of the desk | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 1
+  obj:notebook | OBJECT | notebook | 2026-10-29T17:18:05+05:30 | None | None | None
+  loc:center_right_part_of_the_table | LOCATION | center-right part of the table | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:2 | OBSERVATION | notebook @ center-right part of the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 2
+  obj:book | OBJECT | book | 2026-10-29T17:18:05+05:30 | None | None | None
+  loc:on_the_table | LOCATION | on the table | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:3 | OBSERVATION | book @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 3
+  obj:bottle | OBJECT | bottle | 2026-10-29T17:18:05+05:30 | None | None | None
+  loc:in_hand_of_person_standing_next_to_the_table | LOCATION | in hand of person standing next to the table | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:4 | OBSERVATION | bottle @ in hand of person standing next to the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 4
+  obj:black_water_bottle | OBJECT | black water bottle | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:5 | OBSERVATION | black water bottle @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 5
+  obj:glasses_case | OBJECT | glasses case | 2026-10-29T17:18:05+05:30 | None | None | None
+  loc:in_front_of_shelf | LOCATION | in front of shelf | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:6 | OBSERVATION | glasses case @ in front of shelf | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 6
+  evt:1 | MOVEMENT_EVENT | movement_event | video_t=15.0s | 0.5 | missing_from_snapshot | None
+  obs:7 | OBSERVATION | book @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 7
+  obs:8 | OBSERVATION | notebook @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 8
+  evt:2 | MOVEMENT_EVENT | movement_event | video_t=23.8s | 0.5 | missing_from_snapshot | None
+EDGES:
+  obj:keychain -[HAS_OBSERVATION]-> obs:1
+  obs:1 -[OBSERVED_AT]-> loc:left_side_of_the_desk
+  obj:notebook -[HAS_OBSERVATION]-> obs:2
+  obs:2 -[OBSERVED_AT]-> loc:center_right_part_of_the_table
+  obj:book -[HAS_OBSERVATION]-> obs:3
+  obs:3 -[OBSERVED_AT]-> loc:on_the_table
+  obj:bottle -[HAS_OBSERVATION]-> obs:4
+  obs:4 -[OBSERVED_AT]-> loc:in_hand_of_person_standing_next_to_the_table
+  obj:black_water_bottle -[HAS_OBSERVATION]-> obs:5
+  obs:5 -[OBSERVED_AT]-> loc:on_the_table
+  obj:glasses_case -[HAS_OBSERVATION]-> obs:6
+  obs:6 -[OBSERVED_AT]-> loc:in_front_of_shelf
+  obs:3 -[FOLLOWED_BY]-> evt:1
+  obj:book -[HAS_OBSERVATION]-> obs:7
+  obs:7 -[OBSERVED_AT]-> loc:on_the_table
+  evt:1 -[RESULTED_IN]-> obs:7
+  obj:notebook -[HAS_OBSERVATION]-> obs:8
+  obs:8 -[OBSERVED_AT]-> loc:on_the_table
+  obs:5 -[FOLLOWED_BY]-> evt:2
+FLAT TABLE observations:
+  1 | keychain with keys | left side of the desk | A small keychain is placed on a wooden surface. | vlm_image
+  2 | notebook | center-right part of the table | An open notebook lies flat with its cover facing up, displaying colorful patterns and text. | vlm_image
+  3 | book | on the table | A book with a blue cover and white text on it. | vlm_image
+  4 | bottle | in hand of person standing next to the table | A dark-colored bottle, possibly containing water or another liquid | vlm_image
+  5 | black water bottle | on the table | A black, cylindrical object with a lid and handle. | vlm_image
+  6 | glasses case | in front of shelf | A small rectangular box containing eyeglasses or glasses cases. | vlm_image
+  7 | book | on the table | A book with a blue cover and white pages is placed on top of another stack of books. | vlm_image
+  8 | notebook | on the table | An open notebook lies next to the stacked books, showing its blank pages inside. | vlm_image
+
+QUERY: recall_object('black water bottle')
+
+=== Graph Spatial Memory Recall ===
+Object: black water bottle (obj:black_water_bottle)
+Last observed location: on the table
+Newly observed location: None (only one location recorded so far)
+Suspected movement: Yes (Object not visible in subsequent snapshot of "on the table"; suspected movement to unknown destination at video_t=23.8s, evidence: missing_from_snapshot)
+Destination status: Unknown / unconfirmed destination (no post-movement observation yet)
+Freshness tier: uncertain
+Effective confidence (heuristic): 0.15 (recorded: 0.5)
+Latest description: A black, cylindrical object with a lid and handle.
+Latest timestamp: 2026-10-29T17:18:05+05:30
+Observation age: 0 seconds ago
+Evidence type: vlm_image
+Source record ID: 5
+Total observations in history: 1
+
+Observation trail:
+  1. [2026-10-29T17:18:05+05:30] on the table (evidence: vlm_image, conf: 0.5)
+     -> FOLLOWED_BY movement (video_t=23.8s) -> destination unconfirmed
+
+Note: This result is based on historical observations in the spatial memory graph (with heuristic freshness/confidence weighting), not confirmation that the object is currently present at this location.
+
+
+VARIANT C (DETERMINISTIC controlled observations, NOT VLM) -- graph memory
+======================================================================
+NODES:
+  obj:black_water_bottle | OBJECT | black water bottle | 2026-10-29T17:18:05+05:30 | None | None | None
+  loc:on_the_table | LOCATION | on the table | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:1 | OBSERVATION | black water bottle @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 1
+  obj:blue_notebook | OBJECT | blue notebook | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:2 | OBSERVATION | blue notebook @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 2
+  obs:3 | OBSERVATION | blue notebook @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 3
+  evt:1 | MOVEMENT_EVENT | movement_event | video_t=11.0s | 0.5 | missing_from_snapshot | None
+  loc:on_the_shelf | LOCATION | on the shelf | 2026-10-29T17:18:05+05:30 | None | None | None
+  obs:4 | OBSERVATION | black water bottle @ on the shelf | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 4
+  obs:5 | OBSERVATION | blue notebook @ on the table | 2026-10-29T17:18:05+05:30 | 0.5 | vlm_image | 5
+EDGES:
+  obj:black_water_bottle -[HAS_OBSERVATION]-> obs:1
+  obs:1 -[OBSERVED_AT]-> loc:on_the_table
+  obj:blue_notebook -[HAS_OBSERVATION]-> obs:2
+  obs:2 -[OBSERVED_AT]-> loc:on_the_table
+  obj:blue_notebook -[HAS_OBSERVATION]-> obs:3
+  obs:3 -[OBSERVED_AT]-> loc:on_the_table
+  obs:1 -[FOLLOWED_BY]-> evt:1
+  obj:black_water_bottle -[HAS_OBSERVATION]-> obs:4
+  obs:4 -[OBSERVED_AT]-> loc:on_the_shelf
+  evt:1 -[RESULTED_IN]-> obs:4
+  obj:blue_notebook -[HAS_OBSERVATION]-> obs:5
+  obs:5 -[OBSERVED_AT]-> loc:on_the_table
+FLAT TABLE observations:
+  1 | black water bottle | on the table | controlled: black bottle on table | vlm_image
+  2 | blue notebook | on the table | controlled: notebook | vlm_image
+  3 | blue notebook | on the table | controlled: notebook, bottle gone | vlm_image
+  4 | black water bottle | on the shelf | controlled: black bottle on shelf | vlm_image
+  5 | blue notebook | on the table | controlled: notebook | vlm_image
+
+QUERY: recall_object('black water bottle')
+
+=== Graph Spatial Memory Recall ===
+Object: black water bottle (obj:black_water_bottle)
+Last observed location: on the shelf
+Newly observed location: on the shelf (moved from on the table)
+Suspected movement: No unconfirmed movement after latest observation
+Destination status: Confirmed at newly observed location: on the shelf
+Freshness tier: fresh
+Effective confidence (heuristic): 0.5 (recorded: 0.5)
+Latest description: controlled: black bottle on shelf
+Latest timestamp: 2026-10-29T17:18:05+05:30
+Observation age: 1 second ago
+Evidence type: vlm_image
+Source record ID: 4
+Total observations in history: 2
+
+Observation trail:
+  1. [2026-10-29T17:18:05+05:30] on the table (evidence: vlm_image, conf: 0.5)
+     -> FOLLOWED_BY movement (video_t=11.0s) -> RESULTED_IN obs:4 at on the shelf
+  2. [2026-10-29T17:18:05+05:30] on the shelf (evidence: vlm_image, conf: 0.5)
+
+Note: This result is based on historical observations in the spatial memory graph (with heuristic freshness/confidence weighting), not confirmation that the object is currently present at this location.
+

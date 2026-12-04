@@ -1,0 +1,120 @@
+VIDEO TEST RESULTS
+======================================================================
+Video: D:\EgocentricMemory\testvideo.mp4
+Frames: 1161 @ 29.98 fps
+Trigger settings: change=15.0, settle=5.0, settle_seconds=1.5, cooldown=2.0
+
+STAGE 1: full-video replay through EventTriggerStateMachine (no VLM)
+  motion starts detected: 3 -> [{'frame': 80, 't': 2.67}, {'frame': 272, 't': 9.07}, {'frame': 772, 't': 25.75}]
+  settled triggers: 2 -> [{'frame': 212, 't': 7.07, 'reason': 'motion_settled', 'peak_change': 66.53}, {'frame': 712, 't': 23.75, 'reason': 'motion_settled', 'peak_change': 73.98}]
+  NOTE: handheld, panning camera -> scene change is camera motion, not only object motion.
+
+STAGE 2: REAL qwen2.5vl:3b detections on selected frames (cached raw results)
+  frame 212 (t=7.1s) [initial: bottle standing on the table [state-machine trigger frame]] status=ok vlm_seconds=66.52
+      - keychain with keys | left side of the desk | A small keychain is placed on a wooden surface.
+      - notebook | center-right part of the table | An open notebook lies flat with its cover facing up, displaying colorful patterns and text.
+  frame 330 (t=11.0s) [movement: person holding bottle, table still partly in view] status=ok vlm_seconds=60.59
+      - book | on the table | A book with a blue cover and white text on it.
+      - bottle | in hand of person standing next to the table | A dark-colored bottle, possibly containing water or another liquid
+  frame 450 (t=15.0s) [final: bottle on the grey shelf unit] status=ok vlm_seconds=58.41
+      - black water bottle | on the table | A black, cylindrical object with a lid and handle.
+      - glasses case | in front of shelf | A small rectangular box containing eyeglasses or glasses cases.
+  frame 712 (t=23.8s) [later table view: bottle not on table [state-machine trigger frame]] status=ok vlm_seconds=58.45
+      - book | on the table | A book with a blue cover and white pages is placed on top of another stack of books.
+      - notebook | on the table | An open notebook lies next to the stacked books, showing its blank pages inside.
+
+VARIANT A (MAIN): real VLM output, scene_continuity=False
+  --- frame 212 (t=7.1s) pipeline log ---
+  [TRIGGER] video_t=7.1s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=2
+  Observation saved successfully (flat table and graph memory)!
+  Observation saved successfully (flat table and graph memory)!
+  [DISAPPEARANCE SKIPPED] Scene/location continuity not established; new observations recorded without making disappearance claims.
+  --- frame 330 (t=11.0s) pipeline log ---
+  [TRIGGER] video_t=11.0s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=2
+  Observation saved successfully (flat table and graph memory)!
+  Observation saved successfully (flat table and graph memory)!
+  [DISAPPEARANCE SKIPPED] Scene/location continuity not established; new observations recorded without making disappearance claims.
+  --- frame 450 (t=15.0s) pipeline log ---
+  [TRIGGER] video_t=15.0s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=2
+  Observation saved successfully (flat table and graph memory)!
+  Observation saved successfully (flat table and graph memory)!
+  [DISAPPEARANCE SKIPPED] Scene/location continuity not established; new observations recorded without making disappearance claims.
+  --- frame 712 (t=23.8s) pipeline log ---
+  [TRIGGER] video_t=23.8s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=2
+  Observation saved successfully (flat table and graph memory)!
+  Observation saved successfully (flat table and graph memory)!
+  [DISAPPEARANCE SKIPPED] Scene/location continuity not established; new observations recorded without making disappearance claims.
+
+VARIANT B (EXPERIMENTAL): real VLM output, scene_continuity=True, monitored='on the table'
+  (continuity is an ASSUMPTION: handheld camera does not hold a fixed view)
+  --- frame 212 (t=7.1s) pipeline log ---
+  [TRIGGER] video_t=7.1s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=2
+  Observation saved successfully (flat table and graph memory)!
+  Observation saved successfully (flat table and graph memory)!
+  [DISAPPEARANCE SKIPPED] Snapshot contained no observations at monitored location 'on the table'; skipping disappearance check.
+  --- frame 330 (t=11.0s) pipeline log ---
+  [TRIGGER] video_t=11.0s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=2
+  Observation saved successfully (flat table and graph memory)!
+  Observation saved successfully (flat table and graph memory)!
+  [BASELINE ESTABLISHED] Recorded initial valid snapshot for monitored location 'on the table'.
+  --- frame 450 (t=15.0s) pipeline log ---
+  [TRIGGER] video_t=15.0s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=2
+  Observation saved successfully (flat table and graph memory)!
+  Observation saved successfully (flat table and graph memory)!
+  [SUSPECTED MOVEMENT] 'book' not visible at 'on the table' -> created evt:1 (destination unknown/unconfirmed).
+  --- frame 712 (t=23.8s) pipeline log ---
+  [TRIGGER] video_t=23.8s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=2
+  Observation saved successfully (flat table and graph memory)!
+  Observation saved successfully (flat table and graph memory)!
+  [SUSPECTED MOVEMENT] 'black water bottle' not visible at 'on the table' -> created evt:2 (destination unknown/unconfirmed).
+  suspected-movement events created: ['book', 'black water bottle']
+  (Variant B is informational; no pass/fail assumed because it depends on VLM naming/locations.)
+
+VARIANT C (DETERMINISTIC GRAPH-LOGIC TEST, NOT VLM RESULTS): controlled observations, continuity=True
+  --- frame 212 (t=7.1s) pipeline log ---
+  [TRIGGER] video_t=7.1s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=2
+  Observation saved successfully (flat table and graph memory)!
+  Observation saved successfully (flat table and graph memory)!
+  [BASELINE ESTABLISHED] Recorded initial valid snapshot for monitored location 'on the table'.
+  --- frame 330 (t=11.0s) pipeline log ---
+  [TRIGGER] video_t=11.0s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=1
+  Observation saved successfully (flat table and graph memory)!
+  [SUSPECTED MOVEMENT] 'black water bottle' not visible at 'on the table' -> created evt:1 (destination unknown/unconfirmed).
+  --- frame 450 (t=15.0s) pipeline log ---
+  [TRIGGER] video_t=15.0s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=1
+  Observation saved successfully (flat table and graph memory)!
+  [DISAPPEARANCE SKIPPED] Snapshot contained no observations at monitored location 'on the table'; skipping disappearance check.
+  --- frame 712 (t=23.8s) pipeline log ---
+  [TRIGGER] video_t=23.8s | reason=video_replay_selected_frame | change_score=0.00
+  [VLM] Completed in 0.00s | validated_observations=1
+  Observation saved successfully (flat table and graph memory)!
+  [DISAPPEARANCE CHECK] All previously observed objects at 'on the table' remain accounted for.
+
+PASS/FAIL SUMMARY
+----------------------------------------------------------------------
+[PASS] VLM not run on every frame -- 4 VLM calls for 1161 frames
+[FAIL] Real VLM detected a bottle in initial frame f212 -- []
+[PASS] Real VLM detected a bottle in final shelf frame f450 -- ['black water bottle']
+[PASS] Real VLM reported NO bottle in later table frame f712 -- []
+[PASS] A: no disappearance inference without continuity
+[PASS] A: VLM calls equal selected frames -- 4 calls
+[PASS] A: recall resolved 'black water bottle' to one object -- ok
+[FAIL] A: REAL VLM history shows table -> shelf (before/after) -- locations in history: ['on the table']
+[PASS] C (controlled): suspected movement created for bottle when missing from valid repeat table snapshot -- [{'object_id': 'obj:black_water_bottle', 'object_name': 'black water bottle', 'from_observation_id': 'obs:1', 'event_id': 'evt:1'}]
+[PASS] C (controlled): initial table observation preserved
+[PASS] C (controlled): later shelf observation linked to movement event via RESULTED_IN
+[PASS] C (controlled): last observed location is the shelf; no longer uncertain
+[PASS] C (controlled): VLM timeout does not mark bottle missing
+[PASS] Main spatial_memory.db SHA-256 unchanged -- 2c267cfd6926746ac37360c31798e9009e7a821e146295d53905a4d1971376bb -> 2c267cfd6926746ac37360c31798e9009e7a821e146295d53905a4d1971376bb
+TOTAL: 12 passed, 2 failed

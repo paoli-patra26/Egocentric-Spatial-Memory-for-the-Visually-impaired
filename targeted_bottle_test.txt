@@ -1,0 +1,159 @@
+TARGETED BOTTLE VERIFICATION EXPERIMENT RESULTS
+======================================================================
+Project: D:\EgocentricMemory
+Video:   D:\EgocentricMemory\testvideo.mp4
+Model:   qwen2.5vl:3b via Ollama
+Options: {"temperature": 0, "num_predict": 400, "repeat_penalty": 1.2}, format="json", keep_alive="30m"
+Script:  D:\EgocentricMemory\targeted_bottle_test.py
+Cache:   D:\EgocentricMemory\video_test_frames\targeted_bottle_cache.json
+
+GROUND TRUTH (Verified Visually on Full-Resolution 1024x576 Frames)
+----------------------------------------------------------------------
+- Frame 212 (video_test_frames/frame_0212.jpg):
+  Black cylindrical water bottle standing upright near the back-right / upper-right edge
+  of the wooden table; metallic keys at front-left; patterned notebook at front-right;
+  folder/papers at back-left.
+- Frame 450 (video_test_frames/frame_0450.jpg):
+  Black water bottle standing upright inside the upper-left compartment of the grey
+  shelving unit in the foreground; person at far left edge.
+- Frame 712 (video_test_frames/frame_0712.jpg, Negative Control):
+  Wooden table with keys, patterned notebook, and folder/papers; black water bottle is
+  completely absent.
+
+PROMPTS USED
+----------------------------------------------------------------------
+Test A (General Enumeration):
+  Current Stage 1 production prompt in vlm_to_memory.analyze_image() unchanged.
+
+Test B (Targeted Verification):
+  Inspect the entire image carefully. Is a black water bottle visible anywhere in the scene? Do not assume it is present. If visible, describe its approximate position in the image and its actual supporting surface or location. If it is not clearly visible, return visible=false. Do not invent an object or location.
+
+  Return structured JSON using this schema (do not treat schema placeholders as evidence that the bottle exists; use only the image):
+  {
+    "visible": <true or false>,
+    "object_name": "black water bottle",
+    "image_position": "<approximate position in the image if visible, else null>",
+    "location": "<actual supporting surface or location if visible, else null>",
+    "evidence": "<brief description of visible visual evidence, or brief explanation if not visible>"
+  }
+
+RAW RESPONSES & TIMINGS
+----------------------------------------------------------------------
+1. Frame 212 — Test A (General Enumeration), Run 1 [4.84 s, parsed_ok=True]
+{
+  "observations": [
+    {
+      "object_name": "key",
+      "location": "on the wooden table",
+      "description": "a small key with a metallic finish"
+    },
+    {
+      "object_name": "notebook",
+      "location": "on the wooden table",
+      "description": "a colorful notebook with decorative patterns and text on it."
+    }
+  ]
+}
+
+2. Frame 212 — Test A (General Enumeration), Run 2 [4.43 s, parsed_ok=True]
+{
+  "observations": [
+    {
+      "object_name": "key",
+      "location": "on the wooden table",
+      "description": "a small key with a metallic finish"
+    },
+    {
+      "object_name": "notebook",
+      "location": "on the wooden table",
+      "description": "a colorful notebook with decorative patterns and text on it."
+    }
+  ]
+}
+
+3. Frame 212 — Test B (Targeted Verification), Run 1 [5.70 s, parsed_ok=True]
+{
+  "visible": true,
+  "object_name": "black water bottle",
+  "image_position": "(480, 25), (697, 31)",
+  "location": null,
+  "evidence": "A black water bottle is visible on the table."
+}
+
+4. Frame 212 — Test B (Targeted Verification), Run 2 [4.18 s, parsed_ok=True]
+{
+  "visible": true,
+  "object_name": "black water bottle",
+  "image_position": "top right corner on the table",
+  "location": "table surface next to a notebook and keys",
+  "evidence": "The black water bottle is positioned near other items like a notebook, which suggests it might be placed there temporarily."
+}
+
+5. Frame 450 — Test B (Secondary Check: Grey Shelving Unit), Run 1 [6.20 s, parsed_ok=True]
+{
+  "visible": true,
+  "object_name": "black water bottle",
+  "image_position": "(150, 392)",
+  "location": "shelf in the foreground",
+  "evidence": "A black cylindrical object is placed on a shelf that appears to be part of an office cubicle setup."
+}
+
+6. Frame 450 — Test B (Secondary Check: Grey Shelving Unit), Run 2 [3.71 s, parsed_ok=True]
+{
+  "visible": true,
+  "object_name": "black water bottle",
+  "image_position": "(150, 392)",
+  "location": "shelf in the foreground",
+  "evidence": "A black cylindrical object is placed on a shelf that appears to be part of an office or study setup."
+}
+
+7. Frame 712 — Test B (Negative Control: Bottle Absent), Run 1 [5.01 s, parsed_ok=True]
+{
+  "visible": false,
+  "object_name": "black water bottle",
+  "image_position": "null",
+  "location": "null",
+  "evidence": "No black water bottle is present in the image."
+}
+
+8. Frame 712 — Test B (Negative Control: Bottle Absent), Run 2 [2.78 s, parsed_ok=True]
+{
+  "visible": false,
+  "object_name": "black water bottle",
+  "image_position": "null",
+  "location": "null",
+  "evidence": "No black water bottle is present in the image."
+}
+
+HONEST EVALUATION AGAINST CRITERIA
+----------------------------------------------------------------------
+1. Did general enumeration (Test A) detect the bottle on Frame 212?
+   - NO (0/2 runs). Both runs returned only "key" and "notebook" on the wooden table.
+
+2. Did targeted verification (Test B) detect the bottle on Frame 212?
+   - YES for presence (2/2 runs returned "visible": true and identified the bottle on the table).
+   - However, only Run 2 populated the structured "location" field ("table surface next to a notebook and keys") and descriptive "image_position" ("top right corner on the table"). Run 1 left "location": null and put the table location inside "evidence" ("A black water bottle is visible on the table.") while emitting numeric coordinates "(480, 25), (697, 31)" for "image_position".
+
+3. Was the reported position and location correct?
+   - Frame 212 Run 1: Partially valid — "evidence" correctly stated it is on the table, but "location": null fails strict downstream field validation if only "location" is read, and the y-coordinates (25, 31) are slightly too high (the bottle cap starts around y=108 in 576px height, or ~190 in 1000-normalized height).
+   - Frame 212 Run 2: YES — "image_position": "top right corner on the table" and "location": "table surface next to a notebook and keys" match the actual scene.
+   - Frame 450 Runs 1 & 2 (Secondary Shelf Check): YES — both runs returned "visible": true, "location": "shelf in the foreground", and "image_position": "(150, 392)", clearly distinguishing the grey shelving unit from the wooden table.
+   - Frame 712 Runs 1 & 2 (Negative Control): YES — both runs returned "visible": false ("No black water bottle is present in the image"), confirming the prompt does not hallucinate the bottle when looking at the same wooden table without the bottle.
+
+4. Did each response parse successfully?
+   - YES (8/8 responses parsed as valid JSON objects).
+   - Caveat on field-level validation: Frame 212 Test B Run 1 had `"location": null` (because the schema placeholder included `else null`), and Frame 712 returned string `"null"` instead of JSON `null`.
+
+5. Were repeated responses consistent?
+   - Test A (Frame 212): 100% identical across both repetitions.
+   - Test B (Frame 450 & Frame 712): Highly consistent across both repetitions (identical `visible`, `image_position`, and `location` values).
+   - Test B (Frame 212): Consistent on detection (`"visible": true` and on the table in both runs), but NOT consistent in field formatting between Run 1 (`location: null`, coordinate string in `image_position`) and Run 2 (`location: "table surface next to a notebook and keys"`, text description in `image_position`), despite `temperature: 0`.
+
+INTEGRITY & SAFETY CHECK
+----------------------------------------------------------------------
+- spatial_memory.db SHA-256: 2C267CFD6926746AC37360C31798E9009E7A821E146295D53905A4D1971376BB (unchanged)
+- vlm_cache.json SHA-256:    58DBE5AC3A090C11A1269574E454EBF287040795DAB6D9B5C898094B902852CA (unchanged)
+- vlm_cache_v2.json SHA-256: 759543DE7C493A78B94EE2964472F383E117F7DEAFE807D55BADF399F9F817F6 (unchanged)
+- crop_test_cache.json SHA-256: 42313615ED9682E644B3254DD1F6938BAC3DE5462476F1FB40D009A5CF6564D4 (unchanged)
+- Production code (vlm_to_memory.py, memory_db.py, graph_memory.py, event_detector.py, recall.py) was NOT modified.
+

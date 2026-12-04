@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Model weights (share separately, too large for git)
+*.pt
+*.onnx
+*.engine
+weights/
+
+# Videos and recordings
+*.mp4
+*.avi
+*.mov
+runs/
+data/
+
+# Databases (never commit live memory)
+*.db
+*.db-wal
+*.db-shm
+*.db.bak
+
+# Web app runtime data and old backups
+webapp/sessions/
+webapp/uploads/
+webapp/backups/
+webapp/backup_*/
+_demo_backup_*/
+
+# Scratch and test output
+scratch/
+video_test_frames/
+Sample.pdf
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
