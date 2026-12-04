@@ -22,9 +22,13 @@ Architecture: `Egocentric Spatial Memory System — Architecture and Two-Account
 
 ## Branches
 
-- `main`: always runnable; merge at checkpoints only.
-- `a/perception`: Person A.
-- `b/memory`: Person B.
+One shared folder, so both people work on `main`. Never run `git checkout`/`git switch`:
+it changes files under the other person.
+
+- Stage only your own paths: `git add perception/` (A) or `git add memory/` (B). Never `git add -A` or `git add .`.
+- Commit at checkpoints and after each finished task, with a prefix: `A:` or `B:`.
+- `shared/` and this file: commit together after both agree.
+- `a/perception` and `b/memory` exist but are unused while you share one folder.
 
 ## Safety rules
 
@@ -40,6 +44,7 @@ Architecture: `Egocentric Spatial Memory System — Architecture and Two-Account
 | --- | --- | --- |
 | 2026-12-04 | Continue from the existing prototype; replace offline orchestration with a live pipeline | Graph memory, VLM client and trigger already work |
 | 2026-12-04 | Git initialized; baseline commit of the prototype | Two people share one folder |
+| 2026-12-04 | One shared folder on `main`, no worktrees; each person stages only their own folder | Keep setup simple for 2 days |
 
 ## Open decisions (hour 1)
 
