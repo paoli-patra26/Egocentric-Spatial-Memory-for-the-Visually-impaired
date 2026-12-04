@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "msg_id": "obs-000412",
+  "msg_type": "observation",
+  "session_id": "run-20261204-testvideo-01",
+  "source": {"module": "perception", "component": "detector", "model": "yolo26n.pt"},
+  "video_t_s": 7.071,
+  "t_capture_mono_ns": 83219004112000,
+  "t_sent_wall": "2026-12-04T16:40:07.140Z",
+  "provenance": "observed",
+  "frame_ref": {"frame_id": 212},
+  "objects": [
+    {
+      "track_id": 17,
+      "object_id": "obj_bottle_01",
+      "identity_confidence": {"value": 0.82, "kind": "heuristic", "method": "colour histogram + last position"},
+      "class": "bottle",
+      "bbox": [0.41, 0.52, 0.47, 0.70],
+      "confidence": {"value": 0.81, "kind": "detector_score", "method": "yolo26n conf"},
+      "state": "visible",
+      "location": {"location_id": "unknown", "relation": "UNKNOWN", "basis": "unknown"}
+    },
+    {
+      "track_id": 18,
+      "class": "book",
+      "bbox": [0.10, 0.60, 0.28, 0.74],
+      "confidence": {"value": 0.34, "kind": "detector_score", "method": "yolo26n conf"},
+      "state": "visible",
+      "location": {"location_id": "unknown", "relation": "UNKNOWN", "basis": "unknown"}
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+# Dependencies for shared/ (the V1 message contract). Both perception and memory install this.
+# Tested with pydantic 2.14.1 on Python 3.11.
+pydantic>=2.0,<3
