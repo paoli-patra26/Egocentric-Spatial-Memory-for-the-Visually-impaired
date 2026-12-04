@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Egocentric Spatial Memory Assistant</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="dots" aria-hidden="true"></div>
+
+<header class="nav">
+  <a class="brand" href="#top"><span class="logo"></span>Egocentric Spatial Memory Assistant</a>
+  <nav>
+    <a href="#workspace">Workspace</a>
+    <a href="#how">How It Works</a>
+    <a href="#searchSection">Ask Memory</a>
+  </nav>
+  <a class="btn btn-sm btn-primary" href="#workspace">Open Workspace</a>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <span class="pill"><i></i> AI Spatial Intelligence · Event-Triggered VLM + GraphRAG</span>
+    <h1>Egocentric Spatial<br><span class="grad">Memory Assistant</span></h1>
+    <p class="lead">An intelligent spatial-memory assistant that remembers where objects were previously observed from egocentric video. Ask natural-language questions using text or voice to recall object locations, verify spatial confidence, and track movements.</p>
+    <div class="cta">
+      <a class="btn btn-primary" id="heroAnalyze" href="#workspace">Upload &amp; Analyze Video →</a>
+      <a class="btn" href="#how">How It Works</a>
+    </div>
+    <div class="hero-meta">
+      <span>Event-Triggered Perception</span><span>·</span><span>Confidence-Aware GraphRAG</span><span>·</span><span>Voice Interaction</span>
+    </div>
+  </section>
+
+  <section id="how" class="how">
+    <div class="how-card"><b>01</b><h3>Observe</h3><p>Vision-Language Models extract objects and surfaces only when camera motion settles.</p></div>
+    <div class="how-card"><b>02</b><h3>Remember</h3><p>Observations are timestamped and indexed with calibrated confidence and evidence sources.</p></div>
+    <div class="how-card"><b>03</b><h3>Relate</h3><p>GraphRAG connects objects, locations, and detected movements in an episodic memory graph.</p></div>
+    <div class="how-card"><b>04</b><h3>Recall</h3><p>Answers provide exact locations, uncertainty awareness, and speak results aloud via voice.</p></div>
+  </section>
+
+  <section id="workspace" class="workspace">
+    <div class="ws-head">
+      <div>
+        <h2>Spatial Memory Workspace</h2>
+        <div class="muted" id="sourceLine">Upload an egocentric video to analyze object locations and ask memory questions</div>
+      </div>
+      <div class="ws-actions">
+        <input type="hidden" id="srcMode" value="cached">
+        <input type="hidden" id="watchlist" value="black water bottle">
+        <button class="btn btn-sm btn-primary" id="btnStart">Analyse Video</button>
+        <button class="btn btn-sm" id="btnPause" disabled>Pause</button>
+        <button class="btn btn-sm" id="btnStop" disabled>Stop</button>
+      </div>
+    </div>
+
+    <div class="upload-panel" id="uploadPanel">
+      <div class="upload-dropzone" id="dropZone">
+        <div class="upload-icon">⬆</div>
+        <div class="upload-text">
+          <div class="upload-title">Drag &amp; drop an egocentric video here, or choose a file</div>
+          <div class="upload-sub muted small">Supports <span class="mono">.mp4</span>, <span class="mono">.webm</span>, <span class="mono">.mov</span>, <span class="mono">.m4v</span>, <span class="mono">.mkv</span> · Automatically extracts keyframes and builds spatial memory</div>
+        </div>
+        <div class="upload-actions">
+          <label class="btn btn-primary btn-sm" for="file">Choose Video</label>
+          <input type="file" id="file" accept="video/*,.mp4,.webm,.mov,.m4v,.mkv" hidden>
+        </div>
+      </div>
+      <div class="upload-meta-bar" id="uploadMetaBar">
+        <div class="um-item">
+          <span class="um-label">Selected Video</span>
+          <span class="um-val mono" id="umFilename">No video uploaded</span>
+        </div>
+        <div class="um-item">
+          <span class="um-label">Video Metadata</span>
+          <span class="um-val mono" id="umSpecs">—</span>
+        </div>
+        <div class="um-item">
+          <span class="um-label">Analysis Status</span>
+          <span class="um-val" id="umStatus">Waiting for video upload</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="pipeline-bar" id="pipelineBar">
+      <span class="pipe-title">Pipeline Stages:</span>
+      <div class="pipe-steps" id="pipeSteps"></div>
+    </div>
+
+    <div class="view-bar" id="viewBar">
+      <div class="view-toggle">
+        <span class="view-label">View Mode:</span>
+        <button type="button" class="btn btn-sm" id="btnViewResults" title="Display all spatial memory observations">All Observations</button>
+        <button type="button" class="btn btn-sm active" id="btnViewPlayback" title="Display spatial memory at the current video playback timestamp">Playback Timestamp View</button>
+      </div>
+      <div class="view-meta" id="viewMeta">
+        <span id="viewStatusBadge" class="badge">READY</span>
+        <span id="viewDetail" class="muted small">Displaying all saved observations</span>
+      </div>
+    </div>
+
+    <div class="state-banner st-unknown" id="stateBanner" style="display:none"></div>
+    <div class="alerts" id="alerts"></div>
+
+    <div class="grid">
+      <section class="card video-card">
+        <div class="card-h"><h3>Video Preview</h3>
+          <div class="row">
+            <span class="chip" id="vidName">No video</span>
+            <label class="btn btn-sm" for="file">Upload Video</label>
+          </div>
+        </div>
+        <div class="stage" id="stage">
+          <video id="video" playsinline preload="metadata"></video>
+          <svg id="yoloOverlay" class="yolo-overlay" viewBox="0 0 1024 576" preserveAspectRatio="xMidYMid meet" aria-label="Object detections overlay"></svg>
+          <div class="placeholder" id="placeholder">
+            <div class="ph-icon">▶</div>
+            <div>Upload an egocentric video above to preview and analyze.</div>
+          </div>
+          <div class="tc" id="tcBadge">t = 0.0s</div>
+          <div class="yolo-badge" id="yoloBadge" style="display:none">Detection: active</div>
+        </div>
+        <div class="controls">
+          <button class="icon" id="play" aria-label="Play/Pause">▶</button>
+          <span class="time" id="timeNow">0.0s</span>
+          <input type="range" id="seek" min="0" max="1000" value="0" step="1" aria-label="Seek">
+          <span class="time dim" id="timeDur">0.0s</span>
+          <button class="icon" id="mute" aria-label="Mute/Unmute video" title="Mute/Unmute">🔊</button>
+        </div>
+        <div class="muted small">Timestamps are video-relative (seconds from start).</div>
+        <div class="ticks" id="ticks"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-h"><h3>Processing Status</h3><span class="chip" id="procChip">idle</span></div>
+        <ul class="status" id="status"></ul>
+        <div id="runBox" style="display:none;margin-top:12px">
+          <div class="bar"><i id="runBar"></i></div>
+          <div class="small muted" id="runInfo"></div>
+          <div id="runErrors"></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-h"><h3>Remembered Objects</h3><span class="chip" id="memCount">0</span></div>
+        <div class="list" id="memory"><div class="empty">No objects remembered yet. Upload and analyse a video.</div></div>
+      </section>
+
+      <section class="card">
+        <div class="card-h"><h3>Perception Detections</h3><span class="chip" id="detCount">0</span></div>
+        <div class="list" id="detections"><div class="empty">No observations recorded yet.</div></div>
+      </section>
+
+      <section class="card span2">
+        <div class="card-h"><h3>Spatial Memory Graph (GraphRAG)</h3>
+          <div class="row legend-inline">
+            <span><i class="n n-obj"></i>Object</span><span><i class="n n-obs"></i>Observation</span><span><i class="n n-loc"></i>Location</span><span><i class="n n-evt"></i>Movement</span><span><i class="n n-per"></i>Person</span><span><i class="n n-maybe"></i>possibly same</span>
+          </div>
+        </div>
+        <div class="graph-tools" id="graphTools">
+          <button type="button" class="btn btn-sm" id="gfObs" title="Show the observation history of every object">Observations</button>
+          <select id="gfObj" title="Filter by object"><option value="">All objects</option></select>
+          <select id="gfPer" title="Filter by person"><option value="">All people</option></select>
+          <select id="gfLoc" title="Filter by location"><option value="">All locations</option></select>
+          <label class="gf-check"><input type="checkbox" id="gfMoves"> Movement only</label>
+          <span class="gf-sp"></span>
+          <button type="button" class="btn btn-sm" id="gfZoomOut" title="Zoom out">−</button>
+          <button type="button" class="btn btn-sm" id="gfZoomIn" title="Zoom in">+</button>
+          <button type="button" class="btn btn-sm" id="gfFit" title="Fit the graph to the panel">Fit</button>
+          <button type="button" class="btn btn-sm" id="gfReset" title="Reset filters and view">Reset</button>
+        </div>
+        <div class="graph-wrap">
+          <svg id="graph" role="img" aria-label="Spatial memory graph"></svg>
+          <div class="graph-empty" id="graphEmpty">Spatial memory graph builds as the video is analyzed.</div>
+        </div>
+        <div class="graph-detail" id="graphDetail"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-h"><h3>Activity Timeline</h3><span class="chip" id="evCount">0</span></div>
+        <div class="timeline" id="timeline"><div class="empty">No events yet.</div></div>
+      </section>
+
+      <section class="card" id="searchSection">
+        <div class="card-h"><h3>Ask Spatial Memory</h3></div>
+        <form id="searchForm" class="search">
+          <input id="q" placeholder="e.g. Where did I last see the bottle?" autocomplete="off">
+          <button type="button" class="btn btn-sm btn-mic" id="btnMic" title="Speak a question (speech-to-text)" aria-label="Voice input microphone">🎤</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btnAsk">Ask</button>
+        </form>
+        <div class="voice-status" id="voiceStatus" style="display:none">
+          <span class="voice-dot" id="voiceDot"></span>
+          <span class="voice-msg" id="voiceMsg">Listening… Speak your question now.</span>
+          <button type="button" class="btn btn-sm voice-stop-btn" id="btnStopMic" style="display:none">Stop Recording</button>
+        </div>
+        <div class="suggest" id="suggest"></div>
+        <div class="answer" id="answer"><div class="empty">Ask about any remembered object in the video.</div></div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>Egocentric Spatial Memory Assistant · AI System</span>
+  <span class="dim">Event-Triggered Perception · Confidence-Aware GraphRAG · Voice Interaction</span>
+</footer>
+
+<script src="/static/graph.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
+

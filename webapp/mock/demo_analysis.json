@@ -1,0 +1,20 @@
+{
+  "_notice": "SYNTHETIC DEMO DATA for UI design only. Not produced by any VLM, detector, or database.",
+  "source": "mock",
+  "duration": 40,
+  "objects": [
+    {"id": "obj:sample_mug", "label": "sample mug"},
+    {"id": "obj:sample_phone", "label": "sample phone"},
+    {"id": "obj:sample_notebook", "label": "sample notebook"}
+  ],
+  "events": [
+    {"t": 2,  "type": "observation", "object": "obj:sample_mug",      "location": "sample desk",   "evidence": "vlm_image", "confidence": 0.5, "note": "Sample mug seen on sample desk"},
+    {"t": 2,  "type": "observation", "object": "obj:sample_phone",    "location": "sample desk",   "evidence": "vlm_image", "confidence": 0.5, "note": "Sample phone seen on sample desk"},
+    {"t": 6,  "type": "observation", "object": "obj:sample_notebook", "location": "sample shelf",  "evidence": "vlm_image", "confidence": 0.5, "note": "Sample notebook seen on sample shelf"},
+    {"t": 12, "type": "suspected_movement", "object": "obj:sample_phone", "from": "sample desk", "evidence": "missing_from_snapshot", "confidence": 0.5, "note": "Sample phone not visible in later desk snapshot. Destination unknown (suspected only)."},
+    {"t": 18, "type": "observation", "object": "obj:sample_phone",    "location": "sample drawer", "evidence": "vlm_targeted_verification", "confidence": 0.5, "resolves_movement": true, "note": "Sample phone seen in sample drawer. Movement confirmed."},
+    {"t": 22, "type": "carried", "object": "obj:sample_mug", "from": "sample desk", "evidence": "vlm_targeted_verification", "confidence": 0.5, "note": "Sample mug held/carried by a person"},
+    {"t": 27, "type": "observation", "object": "obj:sample_mug",      "location": "sample shelf",  "evidence": "vlm_image", "confidence": 0.5, "resolves_movement": true, "note": "Sample mug seen on sample shelf. Movement confirmed."}
+  ]
+}
+

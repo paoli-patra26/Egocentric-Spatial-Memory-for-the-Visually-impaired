@@ -1,0 +1,171 @@
+FINAL VIDEO SPATIAL MEMORY DEMONSTRATION RESULTS
+==============================================================================
+Project Directory: D:\EgocentricMemory
+Input Video:       D:\EgocentricMemory\testvideo.mp4 (1161 frames @ 29.98 fps)
+VLM Model:         qwen2.5vl:3b (temperature=0, num_predict=400, repeat_penalty=1.2)
+Watchlist:         ['black water bottle']
+Temporary DB:      D:\EgocentricMemory\temp_final_demo.db
+Main DB Protected: D:\EgocentricMemory\spatial_memory.db (SHA-256: 2c267cfd6926746ac37360c31798e9009e7a821e146295d53905a4d1971376bb)
+
+1. LIVE EVENT-TRIGGERED REPLAY VS MANUAL FRAME SELECTION (TRANSPARENCY)
+------------------------------------------------------------------------------
+  - Full-video EventTriggerStateMachine replay (1161 frames, 0 VLM calls during motion):
+    * Motion starts detected at frames: [{'frame': 80, 't': 2.67}, {'frame': 272, 't': 9.07}, {'frame': 772, 't': 25.75}]
+    * Settled triggers fired at frames: [{'frame': 212, 't': 7.07, 'reason': 'motion_settled', 'peak_change': 66.53}, {'frame': 712, 't': 23.75, 'reason': 'motion_settled', 'peak_change': 73.98}] (frames 212 and 712)
+  - Why frames 330 and 450 are manually selected in this replay:
+    * Because the camera is handheld and continuously panning between 7.7s and 22.3s,
+      inter-frame grayscale diff stays above settle_threshold (5.0) until frame 712.
+    * Therefore, frames 212 (7.1s) and 712 (23.8s) are actual EventTriggerStateMachine
+      settled trigger frames, while frames 330 (11.0s, bottle carried) and 450 (15.0s,
+      bottle on grey shelving unit) are manually selected keyframes for the relocation demo.
+  - Scene continuity setting: scene_continuity=False (a panning handheld camera does not
+    continuously monitor a fixed surface, so camera pans are never treated as proof of disappearance).
+
+2. VLM CALL ACCOUNTING & CACHE REUSE
+------------------------------------------------------------------------------
+  - Cached real VLM responses reused during this run: 14
+  - Live Ollama VLM calls made during this script run: 0
+  - Note on prior cache preparation: 1 real targeted-verification VLM call was executed
+    once for Frame 330 and saved to video_test_frames/targeted_bottle_330_cache.json;
+    all other responses came from existing vlm_cache_v2.json and targeted_bottle_cache.json.
+  - Incomplete cached responses rejected by validator: [{'frame': 212, 'run_id': 'frame_212_testB_run1', 'reason': 'missing_or_contradictory_location_when_visible'}, {'frame': 212, 'run_id': 'frame_212_testB_run1', 'reason': 'missing_or_contradictory_location_when_visible'}]
+
+3. FRAME-BY-FRAME PIPELINE EXECUTION & EVIDENCE SOURCES
+------------------------------------------------------------------------------
+[frame 212 (7.1s) [state-machine trigger]: bottle resting on wooden table] (timestamp=2026-10-29T18:00:07+05:30)
+    [TRIGGER] 2026-10-29T18:00:07+05:30 | reason=event_trigger_settled | change_score=0.00
+    [VLM] Completed in 0.00s | validated_observations=3
+    Observation saved successfully (flat table and graph memory)!
+    Observation saved successfully (flat table and graph memory)!
+    Observation saved successfully (flat table and graph memory)!
+    [DISAPPEARANCE SKIPPED] Scene/location continuity not established; new observations recorded without making disappearance claims.
+    [WATCHLIST TARGETED CHECK] object='black water bottle' -> valid=True, visible=True, state='resting', location='table surface next to a notebook and keys', source=targeted_bottle_cache.json:frame_212_testB_run2
+
+[frame 330 (11.0s) [manual mid-movement selection]: bottle held/carried by person] (timestamp=2026-10-29T18:00:11+05:30)
+    [TRIGGER] 2026-10-29T18:00:11+05:30 | reason=manual_selected_frame | change_score=0.00
+    [VLM] Completed in 0.00s | validated_observations=2
+    Observation saved successfully (flat table and graph memory)!
+    Observation saved successfully (flat table and graph memory)!
+    [CARRIED MOVEMENT] 'black water bottle' observed in state=held/carried -> recorded movement event evt:1.
+    [DISAPPEARANCE SKIPPED] Scene/location continuity not established; new observations recorded without making disappearance claims.
+    [WATCHLIST TARGETED CHECK] object='black water bottle' -> valid=True, visible=True, state='held/carried', location='in hand held by a person standing next to desk, holding black water bottle.', source=targeted_bottle_330_cache.json
+
+[frame 450 (15.0s) [manual post-placement selection]: bottle on grey shelving unit] (timestamp=2026-10-29T18:00:15+05:30)
+    [TRIGGER] 2026-10-29T18:00:15+05:30 | reason=manual_selected_frame | change_score=0.00
+    [VLM] Completed in 0.00s | validated_observations=1
+    Observation saved successfully (flat table and graph memory)!
+    [DISAPPEARANCE SKIPPED] Scene/location continuity not established; new observations recorded without making disappearance claims.
+    [WATCHLIST TARGETED CHECK] object='black water bottle' -> skipped (already_detected_in_general_enumeration)
+
+[frame 712 (23.8s) [state-machine trigger]: wooden table visible without bottle] (timestamp=2026-10-29T18:00:24+05:30)
+    [TRIGGER] 2026-10-29T18:00:24+05:30 | reason=event_trigger_settled | change_score=0.00
+    [VLM] Completed in 0.00s | validated_observations=2
+    Observation saved successfully (flat table and graph memory)!
+    Observation saved successfully (flat table and graph memory)!
+    [DISAPPEARANCE SKIPPED] Scene/location continuity not established; new observations recorded without making disappearance claims.
+    [WATCHLIST TARGETED CHECK] object='black water bottle' -> valid=True, visible=False, state='not_visible', location=None, source=targeted_bottle_cache.json:frame_712_testB_run1
+
+4. COMPLETE SQLITE & GRAPH MEMORY STATE (TEMP DB)
+------------------------------------------------------------------------------
+FLAT TABLE (observations):
+  id=1 | key | loc='on the wooden table' | t=2026-10-29T18:00:07+05:30 | conf=0.5 | evidence=vlm_image
+  id=2 | notebook | loc='on the wooden table' | t=2026-10-29T18:00:07+05:30 | conf=0.5 | evidence=vlm_image
+  id=3 | black water bottle | loc='table surface next to a notebook and keys' | t=2026-10-29T18:00:07+05:30 | conf=0.5 | evidence=vlm_targeted_verification
+  id=4 | water bottle | loc='on the wooden table' | t=2026-10-29T18:00:11+05:30 | conf=0.5 | evidence=vlm_image
+  id=5 | book | loc='on top of another book on the wooden table' | t=2026-10-29T18:00:11+05:30 | conf=0.5 | evidence=vlm_image
+  id=6 | black water bottle | loc='on the grey shelving unit' | t=2026-10-29T18:00:15+05:30 | conf=0.5 | evidence=vlm_image
+  id=7 | books | loc='on the wooden table' | t=2026-10-29T18:00:24+05:30 | conf=0.5 | evidence=vlm_image
+  id=8 | laptop charger | loc='unknown location' | t=2026-10-29T18:00:24+05:30 | conf=0.5 | evidence=vlm_image
+
+GRAPH NODES (graph_nodes):
+  obj:key [OBJECT] label='key' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  loc:on_the_wooden_table [LOCATION] label='on the wooden table' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  obs:1 [OBSERVATION] label='key @ on the wooden table' | t=2026-10-29T18:00:07+05:30 | conf=0.5 | evidence=vlm_image | src_id=1
+  obj:notebook [OBJECT] label='notebook' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  obs:2 [OBSERVATION] label='notebook @ on the wooden table' | t=2026-10-29T18:00:07+05:30 | conf=0.5 | evidence=vlm_image | src_id=2
+  obj:black_water_bottle [OBJECT] label='black water bottle' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  loc:table_surface_next_to_a_notebook_and_keys [LOCATION] label='table surface next to a notebook and keys' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  obs:3 [OBSERVATION] label='black water bottle @ table surface next to a notebook and keys' | t=2026-10-29T18:00:07+05:30 | conf=0.5 | evidence=vlm_targeted_verification | src_id=3
+  obj:water_bottle [OBJECT] label='water bottle' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  obs:4 [OBSERVATION] label='water bottle @ on the wooden table' | t=2026-10-29T18:00:11+05:30 | conf=0.5 | evidence=vlm_image | src_id=4
+  obj:book [OBJECT] label='book' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  loc:on_top_of_another_book_on_the_wooden_table [LOCATION] label='on top of another book on the wooden table' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  obs:5 [OBSERVATION] label='book @ on top of another book on the wooden table' | t=2026-10-29T18:00:11+05:30 | conf=0.5 | evidence=vlm_image | src_id=5
+  evt:1 [MOVEMENT_EVENT] label='movement_event' | t=2026-10-29T18:00:11+05:30 | conf=0.5 | evidence=vlm_targeted_verification | src_id=None
+  loc:on_the_grey_shelving_unit [LOCATION] label='on the grey shelving unit' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  obs:6 [OBSERVATION] label='black water bottle @ on the grey shelving unit' | t=2026-10-29T18:00:15+05:30 | conf=0.5 | evidence=vlm_image | src_id=6
+  obj:books [OBJECT] label='books' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  obs:7 [OBSERVATION] label='books @ on the wooden table' | t=2026-10-29T18:00:24+05:30 | conf=0.5 | evidence=vlm_image | src_id=7
+  obj:laptop_charger [OBJECT] label='laptop charger' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  loc:unknown_location [LOCATION] label='unknown location' | t=2026-10-29T18:13:08+05:30 | conf=None | evidence=None | src_id=None
+  obs:8 [OBSERVATION] label='laptop charger @ unknown location' | t=2026-10-29T18:00:24+05:30 | conf=0.5 | evidence=vlm_image | src_id=8
+
+GRAPH EDGES (graph_edges):
+  obj:key -[HAS_OBSERVATION]-> obs:1 (t=2026-10-29T18:00:07+05:30)
+  obs:1 -[OBSERVED_AT]-> loc:on_the_wooden_table (t=2026-10-29T18:00:07+05:30)
+  obj:notebook -[HAS_OBSERVATION]-> obs:2 (t=2026-10-29T18:00:07+05:30)
+  obs:2 -[OBSERVED_AT]-> loc:on_the_wooden_table (t=2026-10-29T18:00:07+05:30)
+  obj:black_water_bottle -[HAS_OBSERVATION]-> obs:3 (t=2026-10-29T18:00:07+05:30)
+  obs:3 -[OBSERVED_AT]-> loc:table_surface_next_to_a_notebook_and_keys (t=2026-10-29T18:00:07+05:30)
+  obj:water_bottle -[HAS_OBSERVATION]-> obs:4 (t=2026-10-29T18:00:11+05:30)
+  obs:4 -[OBSERVED_AT]-> loc:on_the_wooden_table (t=2026-10-29T18:00:11+05:30)
+  obj:book -[HAS_OBSERVATION]-> obs:5 (t=2026-10-29T18:00:11+05:30)
+  obs:5 -[OBSERVED_AT]-> loc:on_top_of_another_book_on_the_wooden_table (t=2026-10-29T18:00:11+05:30)
+  obs:3 -[FOLLOWED_BY]-> evt:1 (t=2026-10-29T18:00:11+05:30)
+  obj:black_water_bottle -[HAS_OBSERVATION]-> obs:6 (t=2026-10-29T18:00:15+05:30)
+  obs:6 -[OBSERVED_AT]-> loc:on_the_grey_shelving_unit (t=2026-10-29T18:00:15+05:30)
+  evt:1 -[RESULTED_IN]-> obs:6 (t=2026-10-29T18:00:15+05:30)
+  obj:books -[HAS_OBSERVATION]-> obs:7 (t=2026-10-29T18:00:24+05:30)
+  obs:7 -[OBSERVED_AT]-> loc:on_the_wooden_table (t=2026-10-29T18:00:24+05:30)
+  obj:laptop_charger -[HAS_OBSERVATION]-> obs:8 (t=2026-10-29T18:00:24+05:30)
+  obs:8 -[OBSERVED_AT]-> loc:unknown_location (t=2026-10-29T18:00:24+05:30)
+
+5. SPATIAL MEMORY RECALL DEMONSTRATION (3 REQUIRED QUERIES)
+------------------------------------------------------------------------------
+Query 1: "Where was the black water bottle last observed?"
+  Answer: Last observed location: 'on the grey shelving unit' (observed at 2026-10-29T18:00:15+05:30, frame 450, evidence_type='vlm_image', description='a black cylindrical object with a lid').
+
+Query 2: "Where was the black water bottle previously observed?"
+  Answer: Previously observed location: 'table surface next to a notebook and keys' (observed at 2026-10-29T18:00:07+05:30, frame 212, evidence_type='vlm_targeted_verification', description='The black water bottle is positioned near other items like a notebook, which suggests it might be placed there temporarily.').
+
+Query 3: "Was the bottle moved, or is its current location unconfirmed?"
+  Answer: Observed movement + unconfirmed current presence: 1) Direct visual movement evidence was recorded at 2026-10-29T18:00:11+05:30 (frame 330) via vlm_targeted_verification (Object observed being held/carried (in hand held by a person standing next to desk, holding black water bottle.: A woman is seen carrying or holding a black water bottle in her right hand while walking through an office space.)), linked from obs:3 ('table surface next to a notebook and keys') and resolved via RESULTED_IN -> obs:6 at 'on the grey shelving unit' (frame 450). 2) At frame 712 (23.8s), the handheld camera panned back to the wooden table where targeted verification reported visible=false; because the grey shelving unit is no longer in view, the bottle's shelf location is the last confirmed historical observation (freshness='fresh', heuristic effective_confidence=0.5), not live confirmation that it remains there right now.
+
+Raw output from recall.recall_object('black water bottle'):
+  === Graph Spatial Memory Recall ===
+  Object: black water bottle (obj:black_water_bottle)
+  Last observed location: on the grey shelving unit
+  Previously observed location: table surface next to a notebook and keys
+  Newly observed location: on the grey shelving unit (moved from table surface next to a notebook and keys)
+  Suspected movement: No unconfirmed movement after latest observation
+  Destination status: Confirmed at newly observed location: on the grey shelving unit
+  Freshness tier: fresh
+  Effective confidence (heuristic): 0.5 (recorded: 0.5)
+  Latest description: a black cylindrical object with a lid
+  Latest timestamp: 2026-10-29T18:00:15+05:30
+  Observation age: 15 seconds ago
+  Evidence type: vlm_image
+  Source record ID: 6
+  Total observations in history: 2
+  
+  Observation trail:
+    1. [2026-10-29T18:00:07+05:30] table surface next to a notebook and keys (evidence: vlm_targeted_verification, conf: 0.5)
+       -> FOLLOWED_BY movement (2026-10-29T18:00:11+05:30) -> RESULTED_IN obs:6 at on the grey shelving unit
+    2. [2026-10-29T18:00:15+05:30] on the grey shelving unit (evidence: vlm_image, conf: 0.5)
+  
+  Note: This result is based on historical observations in the spatial memory graph (with heuristic freshness/confidence weighting), not confirmation that the object is currently present at this location.
+
+6. VERIFICATION CHECKS (PASS / FAIL)
+------------------------------------------------------------------------------
+[PASS] Frame 212 incomplete cached run1 (location=null) rejected by validator -- rejected=[{'frame': 212, 'run_id': 'frame_212_testB_run1', 'reason': 'missing_or_contradictory_location_when_visible'}, {'frame': 212, 'run_id': 'frame_212_testB_run1', 'reason': 'missing_or_contradictory_location_when_visible'}]
+[PASS] Frame 212 targeted verification detected black water bottle on table -- loc='table surface next to a notebook and keys'
+[PASS] Frame 330 targeted verification detected black water bottle in state=held/carried and recorded MOVEMENT_EVENT -- state='held/carried', events=[{'object_name': 'black water bottle', 'event_id': 'evt:1', 'location': 'in hand held by a person standing next to desk, holding black water bottle.'}]
+[PASS] Frame 450 general enumeration detected black water bottle on grey shelving unit without redundant targeted call -- triggered=False, last_loc='on the grey shelving unit'
+[PASS] Frame 712 targeted verification reported visible=False and did NOT create a bogus relocation event -- visible=False, missing_events=[]
+[PASS] Original table observation preserved when shelf observation arrived (2 observations in bottle history) -- history_locations=['table surface next to a notebook and keys', 'on the grey shelving unit']
+[PASS] Movement event from Frame 330 linked to Frame 450 shelf observation via RESULTED_IN -- movement_events=[{'event_id': 'evt:1', 'description': 'Object observed being held/carried (in hand held by a person standing next to desk, holding black water bottle.: A woman is seen carrying or holding a black water bottle in her right hand while walking through an office space.)', 'timestamp': '2026-10-29T18:00:11+05:30', 'confidence': 0.5, 'evidence_type': 'vlm_targeted_verification', 'resulted_in_observation_id': 'obs:6', 'resulted_in_location': 'on the grey shelving unit'}]
+[PASS] Idempotency: rerunning the 4-frame sequence produced zero duplicate observations or movement events -- pass1={'flat_observations': 8, 'graph_nodes': 21, 'graph_edges': 18, 'movement_events': 1}, pass2={'flat_observations': 8, 'graph_nodes': 21, 'graph_edges': 18, 'movement_events': 1}
+[PASS] Distinct object names with different modifiers not merged ('black water bottle' vs uncolored 'water bottle') -- object_nodes=['obj:black_water_bottle', 'obj:book', 'obj:books', 'obj:key', 'obj:laptop_charger', 'obj:notebook', 'obj:water_bottle']
+[PASS] Main spatial_memory.db SHA-256 unchanged -- 2c267cfd6926746ac37360c31798e9009e7a821e146295d53905a4d1971376bb -> 2c267cfd6926746ac37360c31798e9009e7a821e146295d53905a4d1971376bb
+
+SUMMARY: 10/10 checks passed.

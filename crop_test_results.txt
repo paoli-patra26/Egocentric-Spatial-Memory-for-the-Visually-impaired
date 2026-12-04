@@ -1,0 +1,58 @@
+CROP EXPERIMENT RESULTS
+======================================================================
+Model: qwen2.5vl:3b via Ollama. Prompt, options and parsing: current vlm_to_memory.analyze_image(),
+UNCHANGED between full-frame and crop runs. Run by crop_test.py. One run per input (single sample).
+
+Crop boxes (x1,y1,x2,y2), chosen from visual inspection of the full frames, not centred on the bottle:
+  frame 212: (0,100,930,576)   -> 930x476  table top plus chairs/papers behind it; bottle is inside the crop
+  frame 450: (120,235,1024,576)-> 904x341  grey shelving unit; bottle is inside the crop
+Inputs saved in video_test_frames/crop_test/ (frame_212_full.jpg, frame_212_crop.jpg, frame_450_full.jpg,
+frame_450_crop.jpg); raw outputs in video_test_frames/crop_test/crop_test_cache.json.
+
+What is visibly present (checked by eye on the saved frames)
+  frame 212: black water bottle standing near the back edge of the wooden table (about 55x165 px in the
+             1024x576 frame), keys on the table, a patterned logbook, a folder/papers.
+  frame 450: black water bottle in the left upper compartment of the grey shelving unit; a person at left edge.
+
+RAW OUTPUTS
+-----------
+[212 FULL 1024x576, 4.87 s, JSON parsed OK]
+  key      | on the wooden table | a small key with a metallic finish
+  notebook | on the wooden table | a colorful notebook with decorative patterns and text on it.
+
+[212 CROP 930x476, 55.56 s, JSON parsed OK]
+  key      | on the wooden table | a small metallic key
+  notebook | on the wooden table | a colorful notebook with a patterned cover and writing on it.
+
+[450 FULL 1024x576, 5.18 s, JSON parsed OK]
+  black water bottle | on the grey shelving unit | a black cylindrical object with a lid
+  glasses case       | unknown location (held by a person) | an open, rectangular container holding glasses ...
+
+[450 CROP 904x341, 56.07 s, JSON parsed OK]
+  black water bottle | on the grey shelving unit | a black cylindrical object with a lid
+  unknown location   | floor | an indistinguishable small item on the floor
+    (the second entry uses "unknown location" as the object_name; not a recognisable object)
+
+VERIFICATION
+------------
+Frame 212, black water bottle detected?   full: NO    crop: NO
+  The key and notebook detections are real objects in the frame; the bottle, which is clearly visible,
+  was not returned in either input. Cropping did not change which objects were detected.
+Frame 450, black water bottle detected on the shelving unit?   full: YES (correct location)   crop: YES (same)
+  Other entries (glasses case / floor item) were NOT verified against the frame and are not counted as
+  correct detections.
+JSON parsed: 4 of 4.
+Inference time: full frames 4.9-5.2 s; crops 55.6-56.1 s. The reason for the slower crop runs was not
+  investigated (possibly model reload or image-size handling); no conclusion drawn.
+
+Observation: the 450 full-frame output differs from the Stage 1 run of the same frame (the earlier run
+  produced a malformed glasses-case entry; this run produced a well-formed one), so single runs are not
+  perfectly repeatable even at temperature 0.
+
+CONCLUSION
+----------
+Cropping the table region did NOT improve detection of the black water bottle at frame 212. Output was
+essentially identical to the full frame. It also did not change the correct shelf result at frame 450.
+Safety: spatial_memory.db SHA-256 unchanged (2c267cfd6926746ac37360c31798e9009e7a821e146295d53905a4d1971376bb);
+vlm_cache.json unchanged (matches vlm_cache.original.bak.json); vlm_cache_v2.json unchanged.
+
