@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "msg_id": "st-00044",
+  "msg_type": "sensor_status",
+  "session_id": "run-20261204-webcam-02",
+  "source": {"module": "perception", "component": "capture"},
+  "t_capture_mono_ns": 91200450000000,
+  "t_capture_wall": "2026-12-04T16:55:02.310Z",
+  "camera": {"state": "disconnected", "fps": 0, "dropped_frames": 60}
+}

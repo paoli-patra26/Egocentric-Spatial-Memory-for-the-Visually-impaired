@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "msg_id": "obs-000498",
+  "msg_type": "observation",
+  "session_id": "run-20261204-testvideo-01",
+  "source": {"module": "perception", "component": "vlm", "model": "qwen2.5vl:3b"},
+  "video_t_s": 7.071,
+  "t_capture_mono_ns": 83219004112000,
+  "t_sent_wall": "2026-12-04T16:41:09.880Z",
+  "provenance": "vlm_interpreted",
+  "request_ref": "ev-0087",
+  "frame_ref": {"frame_id": 212, "image_uri": "runs/run-20261204-testvideo-01/crops/f212_t17.jpg"},
+  "objects": [
+    {
+      "track_id": 17,
+      "object_id": "obj_bottle_01",
+      "class": "bottle",
+      "confidence": {"value": 0.7, "kind": "vlm_self_report", "method": "number written by the VLM; uncalibrated"},
+      "state": "visible",
+      "location": {"location_id": "unknown", "relation": "ON", "basis": "vlm_text", "text": "on the wooden table"},
+      "description": "black water bottle"
+    }
+  ]
+}

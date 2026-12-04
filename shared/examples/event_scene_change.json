@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0",
+  "msg_id": "ev-0090",
+  "msg_type": "event",
+  "session_id": "run-20261204-testvideo-01",
+  "source": {"module": "perception", "component": "event_engine", "model": "frame-diff-v1"},
+  "video_t_s": 15.011,
+  "event_type": "scene_change",
+  "dedup_key": "scene|scene_change|450",
+  "objects": [],
+  "priority": 0.3,
+  "frame_refs": [{"frame_id": 450}],
+  "evidence": {"changed_pixels_pct": 21.4},
+  "vlm_requested": false
+}
