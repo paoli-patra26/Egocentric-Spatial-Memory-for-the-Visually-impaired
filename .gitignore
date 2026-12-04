@@ -30,6 +30,13 @@ webapp/backups/
 webapp/backup_*/
 _demo_backup_*/
 
+# Private photos and documents (never publish)
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.pdf
+
 # Scratch and test output
 scratch/
 video_test_frames/
