@@ -76,4 +76,9 @@ Each person works on their own laptop with their own clone, on their own branch.
 
 ## Person A log (perception)
 
+- 2026-12-05 changed: added `perception/` pipeline (emitter, adapters, online_tracker, vlm_worker, run_video + tests) emitting V1 JSONL; the six decisions implemented; no DB writes, no shared/root edits.
+- 2026-12-05 tests: 51/51 perception + 20/20 shared pass (laptop CPU, Ryzen AI 7 350); real qwen2.5vl:3b run on testvideo.mp4 gave 246 valid messages, 8 VLM answers, 9 QUEUE_FULL.
+- 2026-12-05 remains: ByteTrack ID switches during camera motion, camera-turn disappearances, live camera source; memory-side consumption test with Person B.
+- 2026-12-05 changed: only motion-settled scene changes ask the VLM (`--vlm-scene-reasons`); tests: 52/52 + 20/20 pass; real run: 0 QUEUE_FULL (was 9), all 5 disappearances got a VLM look, 138 s wall (was 286 s); remains: as above.
+
 ## Person B log (memory)
