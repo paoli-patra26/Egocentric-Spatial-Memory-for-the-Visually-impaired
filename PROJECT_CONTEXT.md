@@ -77,3 +77,9 @@ Each person works on their own laptop with their own clone, on their own branch.
 ## Person A log (perception)
 
 ## Person B log (memory)
+
+- 2026-12-06 changed: completed Milestone 1, message ingestion (`memory/ingest.py`), and Stage 2.1, in-memory graph structures (`memory/graph.py`); commit `5e4add8` (B: add memory ingestion (Milestone 1) and in-memory graph (Stage 2.1)).
+  - Ingestion supports: shared V1 message validation; duplicate detection and conflicting `msg_id` handling; capture-time ordering, including delayed VLM responses; VLM request/response linking and failure reporting; camera-gap detection; explicit per-session time-basis selection; wall-time-only and mixed-time sessions reported clearly as unsupported; non-finite capture timestamps rejected.
+  - Graph supports: session, track, sighting, location-claim and event nodes; typed and validated relationships; track lifecycle and status handling; camera gaps recorded without marking objects as disappeared; `video_t_s` and `t_capture_mono_ns` time bases.
+- 2026-12-06 tests: graph 83 passed; ingestion 43 passed; shared contract 20 passed. Real Person A handoff (`run-20261205-testvideo-02`): 236 accepted, 0 rejected; 7/7 VLM answers linked; session basis `video_t_s`.
+- 2026-12-06 remains: no database or prototype integration yet; Stage 2.2 not started.
