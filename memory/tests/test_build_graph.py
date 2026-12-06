@@ -118,6 +118,26 @@ def error(n, t, code, related=None, sid=SID, component="vlm", detail=None):
     return d
 
 
+def resent(d, n, wall="2026-12-05T10:00:09.000Z"):
+    """An exact re-send of message d: same content under a new msg_id (same prefix, number n) and a later send
+    time. Stage 2.3 deduplication treats it as the same report."""
+    d = copy.deepcopy(d)
+    d["msg_id"] = f"{d['msg_id'].split('-')[0]}-{n:06d}"
+    if "t_sent_wall" in d:
+        d["t_sent_wall"] = wall
+    return d
+
+
+def differ(d, **changes):
+    """A copy of message d with some top-level fields changed (a similar, but different, report)."""
+    d = copy.deepcopy(d)
+    d.update(changes)
+    return d
+
+
+DUPLICATE_CODES = ("duplicate_observation", "duplicate_vlm_answer", "duplicate_event")
+
+
 def times(d, **capture):
     """Replace a message's capture time(s); None removes nothing extra (video_t_s is always removed first)."""
     d = copy.deepcopy(d)
@@ -173,9 +193,15 @@ class Base(unittest.TestCase):
         sightings = [n for n in graph.nodes() if isinstance(n.key, SightingKey)]
         self.assertEqual(dict(report.graph_counts["nodes_by_kind"]), dict(nodes))
         self.assertEqual(dict(report.graph_counts["edges_by_type"]), dict(edges))
-        self.assertEqual(sum(o.represented for o in report.objects), nodes["SightingNode"])
+        # a repeated report (Stage 2.3 deduplication) is represented by the first report's sighting / track
+        first = [o for o in report.objects if o.represented and not set(DUPLICATE_CODES) & set(o.issues)]
+        self.assertEqual(len(first), nodes["SightingNode"])
         self.assertEqual({o.target for o in report.objects if o.represented}, {str(n.key) for n in sightings})
-        self.assertEqual(len({(r.msg_id, r.target) for r in report.event_refs if r.represented}), edges["ABOUT"])
+        self.assertEqual(len({(r.msg_id, r.target) for r in report.event_refs
+                              if r.represented and "duplicate_event" not in r.issues}), edges["ABOUT"])
+        self.assertEqual(edges["EVENT_DUPLICATE_OF"], sum("duplicate_event" in m.issues for m in report.messages))
+        self.assertEqual(edges["ANSWER_DUPLICATE_OF"],
+                         sum("duplicate_vlm_answer" in m.issues for m in report.messages))
         self.assertEqual([t.key for t in report.tracks],
                          [str(n.key) for n in graph.nodes() if isinstance(n.key, TrackKey)])
         self.assertEqual(sum(a.in_graph for a in report.vlm_answers), nodes["VlmAnswerNode"])
@@ -204,6 +230,9 @@ class Base(unittest.TestCase):
             if e.type == "IN_ANSWER":
                 self.assertEqual(e.source.msg_id, e.target.msg_id)
                 self.assertEqual(graph.get(e.source).provenance, "vlm_interpreted")
+            if e.type in ("EVENT_DUPLICATE_OF", "ANSWER_DUPLICATE_OF"):
+                self.assertEqual(graph.edges_from(e.target, e.type), [], "a duplicate of a duplicate")
+                self.assertEqual(graph.edges_from(e.source, "ABOUT"), [], "a duplicate event applied again")
 
 
 # ------------------------------------------------------------------ basic mapping
@@ -625,11 +654,15 @@ class EventTests(Base):
         self.assertEqual(b.report.unsupported_fields["event.objects[] (not track:<n>)"], 1)
 
     def test_ambiguous_track_instance(self):
-        # the event at 5.0 is sent before the detection at 5.0, so #1 closes and #2 starts at the same moment
-        res, b = run(obs(1, 1.0, det(7)), obs(2, 5.0, det(7)), gone(1, 5.0, 7, decided=9.0), obs(3, 5.0, det(7)),
-                     event(2, 5.0, "object_moved", "track:7"), scene(3, 5.0), vlm(4, 5.0, "ev-000003", vobj(7)))
+        # the event at 5.0 is sent before the detection at 5.0, so #1 closes and #2 starts at the same moment.
+        # obs-000003 reports the same frame differently (Stage 2.3: an exact re-send would add nothing)
+        res, b = run(obs(1, 1.0, det(7)), obs(2, 5.0, det(7)), gone(1, 5.0, 7, decided=9.0),
+                     obs(3, 5.0, det(7, conf=0.7)), event(2, 5.0, "object_moved", "track:7"), scene(3, 5.0),
+                     vlm(4, 5.0, "ev-000003", vobj(7)))
         r = b.report
         self.assertIn(tk(7, 2), b.graph)
+        self.assertEqual(codes(r, "obs-000003"), ["conflicting_observation", "track_id_reused_after_close",
+                                                  "detection_before_disappearance_decision"])
         self.assertEqual(codes(r, "ev-000002"), ["event_semantics_not_applied", "track_ref_ambiguous"])
         self.assertEqual(codes(r, "obs-000004"), ["vlm_object_ambiguous"])
         self.assertEqual(b.graph.edges_from(EventKey(SID, "ev-000002"), "ABOUT"), [])
@@ -648,7 +681,7 @@ class EventTests(Base):
 
     def test_repeated_appeared_and_repeated_disappearance(self):
         res, b = run(appeared(1, 0.0, 7), appeared(2, 0.1, 7), obs(1, 0.5, det(7)), gone(3, 0.5, 7),
-                     gone(4, 0.5, 7))
+                     differ(gone(4, 0.5, 7), priority=0.6))  # not a re-send: the priority differs
         self.assertEqual([t.key for t in b.graph.tracks_in(SID)], [tk(7)])
         self.assertEqual(codes(b.report, "ev-000002"), ["repeated_appeared_event"])
         self.assertEqual(codes(b.report, "ev-000004"), ["decided_at_unavailable", "repeated_disappearance"])
@@ -1127,9 +1160,11 @@ class OpenInstanceAppearedTests(Base):
         self.assert_report_matches_graph(g, r)
 
     def test_nothing_is_lost_when_appeared_events_repeat(self):
-        res, b = run(obs(1, 1.0, det(7)), appeared(1, 1.0, 7), appeared(2, 1.0, 7), obs(2, 2.0, det(7)),
-                     scene(3, 2.0), appeared(4, 3.0, 7), vlm(3, 2.0, "ev-000003", vobj(7, "cup")),
-                     obs(4, 3.5, det(7, "cup")), appeared(5, 4.0, 7), appeared(6, 4.0, 7), obs(5, 4.5, det(7)))
+        # the repeats differ in priority, so they are separate reports (exact re-sends: DeduplicationTests)
+        res, b = run(obs(1, 1.0, det(7)), appeared(1, 1.0, 7), differ(appeared(2, 1.0, 7), priority=0.6),
+                     obs(2, 2.0, det(7)), scene(3, 2.0), appeared(4, 3.0, 7), vlm(3, 2.0, "ev-000003", vobj(7, "cup")),
+                     obs(4, 3.5, det(7, "cup")), appeared(5, 4.0, 7), differ(appeared(6, 4.0, 7), priority=0.6),
+                     obs(5, 4.5, det(7)))
         g, r = b.graph, b.report
         self.assertEqual([t.key for t in g.tracks_in(SID)], [tk(7)])
         self.assertEqual(len(g.edges_to(tk(7), "SEEN_IN")), 5)  # 4 detector objects + 1 VLM object
@@ -1352,6 +1387,185 @@ def _sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+class DeduplicationTests(Base):
+    """Stage 2.3: a repeated message adds no second memory record; a similar but different one is kept."""
+
+    def check(self, res, b):
+        self.assert_accounting(res, b.report)
+        self.assert_report_matches_graph(b.graph, b.report)
+        self.assert_graph_integrity(b.graph)
+
+    def test_repeated_detector_message_adds_no_second_sighting_or_vote(self):
+        once = run(obs(1, 1.0, det(7), det(9, "cup")), obs(2, 2.0, det(7)))[1]
+        res, b = run(obs(1, 1.0, det(7), det(9, "cup")), resent(obs(1, 1.0, det(7), det(9, "cup")), 3),
+                     obs(2, 2.0, det(7)))
+        g, r = b.graph, b.report
+        self.assertEqual(codes(r, "obs-000003"), ["duplicate_observation"] * 2)
+        self.assertEqual(outcome(r, "obs-000003"), "full")
+        self.assertEqual([o.target for o in r.objects if o.msg_id == "obs-000003"],
+                         [o.target for o in r.objects if o.msg_id == "obs-000001"])
+        for k in (tk(7), tk(9)):
+            self.assertEqual(g.get(k), once.graph.get(k))  # times, class votes and status unchanged
+        self.assertEqual(len(g.nodes()), len(once.graph.nodes()))
+        self.assertEqual(r.summary()["duplicates"]["observations"], 2)
+        self.assertEqual((r.ok, r.complete), (True, True))
+        self.check(res, b)
+
+    def test_delayed_resend_after_later_messages(self):
+        first = obs(1, 1.0, det(7))
+        res, b = run(first, obs(2, 2.0, det(7)), gone(1, 2.0, 7, decided=4.0), obs(3, 6.0, det(7)),
+                     resent(first, 4))  # arrives last; its capture time is still 1.0
+        g, r = b.graph, b.report
+        self.assertEqual(codes(r, "obs-000004"), ["duplicate_observation"])
+        self.assertEqual([t.key for t in g.tracks_in(SID)], [tk(7), tk(7, 2)])
+        self.assertEqual((g.get(tk(7)).first_seen, g.get(tk(7)).last_seen), (1.0, 2.0))
+        self.assertEqual(len(g.edges_to(tk(7), "SEEN_IN")), 2)
+        self.check(res, b)
+
+    def test_similar_but_different_detections_are_kept(self):
+        res, b = run(obs(1, 1.0, det(7)), obs(2, 1.0, det(7, conf=0.6)),  # same frame, different report
+                     obs(3, 1.0, det(7), component="detector"),  # same frame, other component
+                     obs(4, 1.0, det(9)),  # same frame, other track
+                     obs(5, 1.1, det(7)))  # same content, next frame
+        g, r = b.graph, b.report
+        self.assertEqual(len(g.edges_to(tk(7), "SEEN_IN")), 4)
+        self.assertEqual(len(g.edges_to(tk(9), "SEEN_IN")), 1)
+        self.assertEqual(codes(r), ["conflicting_observation"])
+        self.assertEqual([i.msg_id for i in r.issues], ["obs-000002"])
+        self.assertEqual((r.ok, r.complete), (True, True))
+        self.check(res, b)
+
+    def test_a_resent_conflicting_report_is_still_a_duplicate(self):
+        first, other = obs(1, 1.0, det(7)), obs(2, 1.0, det(7, conf=0.6))
+        res, b = run(first, other, resent(other, 3), resent(first, 4))
+        r = b.report
+        self.assertEqual(codes(r, "obs-000002"), ["conflicting_observation"])
+        self.assertEqual(codes(r, "obs-000003") + codes(r, "obs-000004"), ["duplicate_observation"] * 2)
+        self.assertEqual([o.target for o in r.objects if o.msg_id in ("obs-000003", "obs-000004")],
+                         [str(SightingKey(SID, "obs-000002", tk(7))), str(SightingKey(SID, "obs-000001", tk(7)))])
+        self.assertEqual(len(b.graph.edges_to(tk(7), "SEEN_IN")), 2)
+        self.check(res, b)
+
+    def test_an_equal_dedup_key_alone_is_not_the_same_happening(self):
+        # Person A's key is "track:<n>|<type>|<location>": a reused track id repeats it for a new happening
+        res, b = run(obs(1, 1.0, det(7)), gone(1, 1.0, 7, decided=2.0), appeared(2, 5.0, 7), obs(2, 5.5, det(7)),
+                     gone(3, 6.0, 7, decided=7.0))
+        g, r = b.graph, b.report
+        self.assertEqual([t.key for t in g.tracks_in(SID)], [tk(7), tk(7, 2)])
+        self.assertTrue(g.get(tk(7, 2)).closed)
+        self.assertEqual([e.source.msg_id for e in g.edges_to(tk(7, 2), "ABOUT")], ["ev-000002", "ev-000003"])
+        self.assertEqual(r.counts["event_dedup_key_repeated_kept"], 1)
+        self.assertNotIn("duplicate_event", codes(r))
+        self.check(res, b)
+
+    def test_repeated_event_is_kept_and_marked_but_not_applied_again(self):
+        ev = gone(1, 2.0, 7, decided=3.0)
+        res, b = run(obs(1, 1.0, det(7)), obs(2, 2.0, det(7)), ev, resent(ev, 2))
+        g, r = b.graph, b.report
+        dup, first = EventKey(SID, "ev-000002"), EventKey(SID, "ev-000001")
+        self.assertIn(dup, g)
+        self.assertEqual([e.target for e in g.edges_from(dup, "EVENT_DUPLICATE_OF")], [first])
+        self.assertEqual(g.edges_from(dup, "ABOUT"), [])
+        self.assertEqual([e.source for e in g.edges_to(tk(7), "ABOUT")], [first])
+        self.assertEqual([c.cause_msg_id for c in g.get(tk(7)).status_history][-1], "ev-000001")
+        self.assertEqual([t.closed_by for t in r.tracks], ["ev-000001"])
+        self.assertEqual(codes(r, "ev-000002"), ["duplicate_event"])
+        self.assertEqual([(i.represented, i.target) for i in r.event_refs if i.msg_id == "ev-000002"],
+                         [(True, str(tk(7)))])
+        self.assertEqual(g.get(dup).meta["t_sent_wall"], "2026-12-05T10:00:09.000Z")  # its own send time
+        self.assertEqual(r.summary()["duplicates"]["events"], 1)
+        self.assertEqual((r.ok, r.complete), (True, True))
+        self.check(res, b)
+
+    def test_repeated_appeared_event_never_opens_an_instance(self):
+        ev = appeared(2, 5.0, 7)
+        res, b = run(obs(1, 1.0, det(7)), gone(1, 1.0, 7, decided=2.0), ev, resent(ev, 3), obs(2, 5.5, det(7)),
+                     resent(ev, 4, wall="2026-12-05T10:00:30.000Z"))
+        g, r = b.graph, b.report
+        self.assertEqual([t.key for t in g.tracks_in(SID)], [tk(7), tk(7, 2)])
+        self.assertEqual(codes(r, "ev-000003") + codes(r, "ev-000004"), ["duplicate_event"] * 2)
+        self.assertEqual(sorted(e.source.msg_id for e in g.edges_to(EventKey(SID, "ev-000002"),
+                                                                    "EVENT_DUPLICATE_OF")),
+                         ["ev-000003", "ev-000004"])
+        self.check(res, b)
+
+    def test_similar_events_are_not_merged(self):
+        res, b = run(obs(1, 1.0, det(7)), event(1, 2.0, "object_moved", "track:7"),
+                     event(2, 2.0, "object_moved", "track:7", priority=0.9),  # different priority
+                     event(3, 2.5, "object_moved", "track:7"),  # different time
+                     event(4, 2.0, "object_moved", "track:7", evidence={"dx": 0.1}))  # different evidence
+        g, r = b.graph, b.report
+        self.assertEqual(len(g.edges_to(tk(7), "ABOUT")), 4)
+        self.assertFalse(any(e.type == "EVENT_DUPLICATE_OF" for e in g.edges()))
+        self.assertNotIn("duplicate_event", codes(r))
+        self.check(res, b)
+
+    def test_a_resent_vlm_answer_is_linked_but_adds_no_second_sighting(self):
+        answer = vlm(2, 2.0, "ev-000001", vobj(7, "cup"), vobj(9, "mug"))
+        res, b = run(obs(1, 1.0, det(7)), scene(1, 2.0), obs(3, 2.0, det(7), det(9)), answer, obs(4, 3.0, det(7)),
+                     resent(answer, 5))  # the delayed copy arrives last
+        g, r = b.graph, b.report
+        dup, first = VlmAnswerKey(SID, "obs-000005"), VlmAnswerKey(SID, "obs-000002")
+        self.assertEqual([e.target for e in g.edges_from(dup, "ANSWER_DUPLICATE_OF")], [first])
+        self.assertEqual(sorted(e.source.msg_id for e in g.edges_to(EventKey(SID, "ev-000001"), "ANSWERS")),
+                         ["obs-000002", "obs-000005"])
+        self.assertEqual(sum(n.provenance == "vlm_interpreted" for n in g.nodes() if isinstance(n.key, SightingKey)),
+                         2)  # the first answer's two objects, nothing from the copy
+        self.assertEqual(len([n for n in g.nodes() if isinstance(n.key, LocationClaimKey)]), 2)
+        self.assertEqual(g.edges_to(dup, "IN_ANSWER"), [])
+        self.assertEqual(codes(r, "obs-000005")[0], "duplicate_vlm_answer")
+        self.assertIn("repeated_vlm_answer", codes(r, "obs-000005"))  # Stage 2.2 still notes the second answer
+        mine = [(o.index, o.represented, o.target) for o in r.objects if o.msg_id == "obs-000005"]
+        self.assertEqual(mine, [(o.index, o.represented, o.target) for o in r.objects if o.msg_id == "obs-000002"])
+        self.assertEqual([q.answers for q in r.vlm_requests], [("obs-000002", "obs-000005")])
+        self.assertEqual(r.summary()["duplicates"]["vlm_answers"], 1)
+        self.check(res, b)
+
+    def test_similar_vlm_answers_are_kept(self):
+        a = vlm(2, 2.0, "ev-000001", vobj(7, "cup"))
+        res, b = run(obs(1, 2.0, det(7)), scene(1, 2.0), scene(2, 2.0), a,
+                     differ(resent(a, 3), request_ref="ev-000002"),  # same objects, another request
+                     differ(resent(a, 4), objects=[vobj(7, "mug")]))  # same request, another answer
+        g, r = b.graph, b.report
+        self.assertFalse(any(e.type == "ANSWER_DUPLICATE_OF" for e in g.edges()))
+        self.assertEqual(sum(n.provenance == "vlm_interpreted" for n in g.nodes() if isinstance(n.key, SightingKey)),
+                         3)
+        self.assertNotIn("duplicate_vlm_answer", codes(r))
+        self.check(res, b)
+
+    def test_a_copy_of_an_incompletely_stored_report_is_processed_again(self):
+        ev = event(1, 1.0, "object_moved", "object_id:cup-1")  # the graph cannot resolve object ids
+        res, b = run(obs(1, 1.0, det(7)), ev, resent(ev, 2))
+        g, r = b.graph, b.report
+        self.assertEqual(codes(r, "ev-000002"), codes(r, "ev-000001"))
+        self.assertNotIn("duplicate_event", codes(r))
+        self.assertFalse(any(e.type == "EVENT_DUPLICATE_OF" for e in g.edges()))
+        self.check(res, b)
+
+    def test_duplicates_in_any_arrival_order_give_the_same_memory(self):
+        import random
+        base = [obs(1, 1.0, det(7), det(9, "cup")), obs(2, 2.0, det(7)), gone(1, 3.0, 9, decided=4.0),
+                scene(2, 5.0), vlm(3, 5.0, "ev-000002", vobj(7, "cup")), obs(4, 6.0, det(9, "cup"))]
+        stream = base + [resent(base[0], 10), resent(base[2], 11), resent(base[4], 12), resent(base[0], 13)]
+
+        def memory(msgs):
+            res, b = run(*msgs)
+            g = b.graph
+            self.check(res, b)
+            tracks = [(str(t.key), t.first_seen, t.last_seen, t.label, t.status, t.closed) for t in g.tracks_in(SID)]
+            counts = Counter(type(n).__name__ for n in g.nodes()), Counter(e.type for e in g.edges())
+            return tracks, counts, b.report.summary()["duplicates"]
+
+        expected = memory(stream)
+        self.assertEqual(expected[2], {"observations": 4, "events": 1, "vlm_answers": 1,
+                                       "conflicting_observations": 0})
+        for seed in range(25):
+            msgs = list(stream)
+            random.Random(seed).shuffle(msgs)
+            with self.subTest(seed=seed):
+                self.assertEqual(memory(msgs), expected)
+
+
 @unittest.skipUnless(HANDOFF.exists(), "private Person A handoff folder not present on this machine")
 class HandoffRegressionTests(Base):
     def test_real_handoff_builds_completely(self):
@@ -1387,6 +1601,8 @@ class HandoffRegressionTests(Base):
         self.assertEqual((r.ok, r.complete, r.incomplete_reasons), (True, True, {}))
         self.assertEqual((dict(r.uncommitted), dict(r.unsupported_fields), dict(r.uninterpreted_fields)), ({}, {}, {}))
         self.assertEqual((len(r.duplicate_vlm_answers), len(r.vlm_answers_after_failure)), (0, 0))
+        self.assertEqual(r.summary()["duplicates"], {"observations": 0, "events": 0, "vlm_answers": 0,
+                                                     "conflicting_observations": 0})  # Stage 2.3
         self.assertEqual([(q.event_msg_id, q.status) for q in r.vlm_requests if q.empty_answers],
                          [("ev-000008", "answered")])
         self.assertEqual([e.target for e in g.edges_from(VlmAnswerKey(SID, "obs-000098"), "ANSWERS")],

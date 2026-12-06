@@ -17,8 +17,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from memory.graph import (  # noqa: E402
-    EDGE_TYPES, SEEN_STATES, STRUCTURAL_EDGE_TYPES, EventKey, GraphConfig, GraphError, LocationClaimKey,
-    MemoryGraph, SessionKey, SightingKey, TrackKey, VlmAnswerKey,
+    DUPLICATE_EDGE_TYPES, EDGE_TYPES, OBJECT_BASES, SEEN_STATES, STRUCTURAL_EDGE_TYPES, EventKey, GraphConfig,
+    GraphError, LocationClaimKey, MemoryGraph, ObjectKey, ObjectNode, SessionKey, SightingKey, TrackKey,
+    VlmAnswerKey,
 )
 
 S1 = "run-20261205-testvideo-02"
@@ -591,6 +592,11 @@ class EdgeTests(unittest.TestCase):
         self.g.add_edge("ABOUT", self.ev, self.a)
         self.g.add_edge("ANSWERS", self.ans, self.ev)
         self.g.add_edge("POSSIBLY_SAME_AS", self.a, self.b, {"score": 0.4, "reasons": ["same_class"]})
+        self.g.add_object([self.a])  # INSTANCE_OF
+        ev2 = self.g.add_event(EventKey(S1, "ev-000002"), "object_disappeared", 1.0, vlm_requested=True).key
+        self.g.add_edge("EVENT_DUPLICATE_OF", ev2, self.ev)
+        ans2 = self.g.add_vlm_answer(VlmAnswerKey(S1, "obs-000010"), 1.0, "ev-000001", 1).key
+        self.g.add_edge("ANSWER_DUPLICATE_OF", ans2, self.ans)
         self.assertEqual({e.type for e in self.g.edges()}, set(EDGE_TYPES))
         for e in self.g.edges():
             src_kind, dst_kind = EDGE_TYPES[e.type]
@@ -599,10 +605,13 @@ class EdgeTests(unittest.TestCase):
 
     def test_structural_edges_cannot_be_added_by_hand(self):
         for etype, s, t in (("SEEN_IN", self.sig, self.b), ("IN_SESSION", self.a, SessionKey(S1)),
-                            ("CLAIMS_LOCATION", self.vlm, self.loc), ("IN_ANSWER", self.sig, self.ans)):
+                            ("CLAIMS_LOCATION", self.vlm, self.loc), ("IN_ANSWER", self.sig, self.ans),
+                            ("INSTANCE_OF", self.a, ObjectKey(S1, 7, 1))):
             with self.subTest(etype=etype), self.assertRaises(GraphError):
                 self.g.add_edge(etype, s, t)
-        self.assertEqual(STRUCTURAL_EDGE_TYPES, {"SEEN_IN", "IN_SESSION", "CLAIMS_LOCATION", "IN_ANSWER"})
+        self.assertEqual(STRUCTURAL_EDGE_TYPES,
+                         {"SEEN_IN", "IN_SESSION", "CLAIMS_LOCATION", "IN_ANSWER", "INSTANCE_OF"})
+        self.assertEqual(DUPLICATE_EDGE_TYPES, {"EVENT_DUPLICATE_OF", "ANSWER_DUPLICATE_OF"})
 
     def test_structural_edges_match_their_keys(self):
         self.assertEqual([e.target for e in self.g.edges_from(self.sig, "SEEN_IN")], [self.a])
@@ -1125,7 +1134,8 @@ class TransactionTests(unittest.TestCase):
         self.g.add_event(EventKey(S1, "ev-9"), "object_disappeared", 9.0, vlm_requested=True)
 
     def snapshot(self):
-        return (self.g.to_dict(), dict(self.g._nodes), dict(self.g._edges), dict(self.g._latest_instance))
+        return (self.g.to_dict(), dict(self.g._nodes), dict(self.g._edges), dict(self.g._latest_instance),
+                dict(self.g._object_of))
 
     def every_kind_of_change(self):
         """Touch every mutable table and every kind of state, then fail halfway."""
@@ -1146,6 +1156,10 @@ class TransactionTests(unittest.TestCase):
         g.add_edge("ABOUT", EventKey(S1, "ev-9"), other)
         g.add_edge("POSSIBLY_SAME_AS", self.k, other)
         g.add_event(EventKey(S1, "ev-10"), "scene_change", 4.0, evidence={"x": [1, 2]}, meta={"m": 1})
+        g.add_event(EventKey(S1, "ev-11"), "scene_change", 4.0, evidence={"x": [1, 2]}, meta={"m": 1})
+        g.add_edge("EVENT_DUPLICATE_OF", EventKey(S1, "ev-11"), EventKey(S1, "ev-10"))
+        g.add_object([self.k])  # object membership (Stage 2.3)
+        g.add_object([other], evidence={"why": ["x"]})
         g.add_event(EventKey(S1, "ev-10"), "scene_change", 4.0)  # duplicate: GraphError halfway through
 
     def test_failure_halfway_restores_everything_exactly(self):
@@ -1156,6 +1170,8 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.g.open_track(S1, 7).key, self.k)  # counter restored: #1 is still the open one
         self.assertNotIn(SessionKey(S2), self.g)
+        self.assertIsNone(self.g.object_of(self.k))  # membership restored too
+        self.assertEqual(self.g.objects_in(S1), [])
 
     def test_any_exception_rolls_back_and_is_re_raised(self):
         before = self.snapshot()
@@ -1194,6 +1210,7 @@ class TransactionTests(unittest.TestCase):
         g.add_edge("ANSWERS", a, EventKey(S1, "ev-9"))
         g.add_event(EventKey(S1, "ev-10"), "scene_change", 4.0, evidence={"x": [1, {"y": 2}]}, meta={"m": [1]})
         g.add_class_vote(self.k, "cup", 0.5)
+        g.add_object([self.k], evidence={"reasons": [{"code": "x", "detail": ["y"]}]})
         for key, node in g._nodes.items():
             _assert_deeply_immutable(self, key, str(key))
             _assert_deeply_immutable(self, node, str(key))
@@ -1224,6 +1241,179 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(json.dumps(build(0)), json.dumps(build(1)))
         kinds = [n["kind"] for n in build(0)["nodes"]]
         self.assertEqual(kinds[-2:], ["VlmAnswerNode", "VlmAnswerNode"])
+
+
+# ------------------------------------------------------------------ Stage 2.3: memory objects
+def detected(g, track_id, *ts, sid=S1, close=False):
+    """A track instance detected at the given times; optionally hidden and closed afterwards."""
+    k = g.open_track(sid, track_id).key
+    for n, t in enumerate(ts):
+        seen(g, f"obs-{track_id}-{k.instance}-{n}", k, t)
+    if close:
+        hide(g, k, ts[-1])
+        g.close_track(k)
+    return k
+
+
+class ObjectTests(unittest.TestCase):
+    def setUp(self):
+        self.g = MemoryGraph()
+        self.g.add_session(S1, VIDEO)
+        self.a = detected(self.g, 7, 1.0, 2.0, close=True)  # 7#1: 1..2, closed
+        self.b = detected(self.g, 7, 5.0, 6.0)  # 7#2: 5..6
+        self.c = detected(self.g, 40, 1.5)  # overlaps 7#1
+
+    def test_single_instance_object(self):
+        o = self.g.add_object([self.b])
+        self.assertIsInstance(o, ObjectNode)
+        self.assertEqual((o.key, o.basis, o.members, o.object_ids), (ObjectKey(S1, 7, 2), "single_instance",
+                                                                     (self.b,), ()))
+        self.assertEqual(o.key.founder, self.b)
+        self.assertEqual(str(o.key), f"obj:{S1}:7#2")
+        self.assertEqual(self.g.object_of(self.b), o)
+        self.assertIsNone(self.g.object_of(self.a))
+        self.assertEqual([(e.source, e.target) for e in self.g.edges_to(o.key, "INSTANCE_OF")], [(self.b, o.key)])
+
+    def test_merge_is_chronological_and_named_after_the_founder(self):
+        o = self.g.add_object([self.b, self.a], "perception_object_id", ["obj-cup-1"], {"reasons": ["same id"]})
+        self.assertEqual(o.members, (self.a, self.b))
+        self.assertEqual(o.key, ObjectKey(S1, 7, 1))
+        self.assertEqual(o.object_ids, ("obj-cup-1",))
+        self.assertEqual(o.evidence["reasons"], ("same id",))
+        self.assertEqual(self.g.object_of(self.a), self.g.object_of(self.b))
+        self.assertEqual(self.g.objects_in(S1), [o])
+        self.assertEqual(self.g.objects_in(S2), [])
+
+    def test_merge_refused_when_windows_overlap_or_are_unknown(self):
+        for members in ([self.a, self.c], [self.c, self.b, self.a]):
+            with self.subTest(members=members), self.assertRaises(GraphError):
+                self.g.add_object(members, "perception_object_id", ["x"])
+        undetected = self.g.open_track(S1, 41).key
+        with self.assertRaises(GraphError):
+            self.g.add_object([self.b, undetected], "perception_object_id", ["x"])
+        touching = detected(self.g, 42, 2.0)  # last_seen of 7#1 == first_seen: same moment, two instances
+        with self.assertRaises(GraphError):
+            self.g.add_object([self.a, touching], "perception_object_id", ["x"])
+        self.assertEqual(self.g.objects_in(S1), [])
+        self.assertEqual(self.g.edges(), sorted(self.g.edges(), key=lambda e: e.sort_key()))
+        self.assertFalse(any(e.type == "INSTANCE_OF" for e in self.g.edges()))
+
+    def test_invalid_requests_change_nothing(self):
+        self.g.add_session(S2, VIDEO)
+        s2 = detected(self.g, 7, 9.0, sid=S2)
+        bad = [
+            (([self.a],), {"basis": "same_class"}),  # unknown basis
+            (([],), {}), ((self.a,), {}), (("7#1",), {}),  # members must be a non-empty list of keys
+            (([self.a, self.a],), {"basis": "perception_object_id", "object_ids": ["x"]}),
+            (([self.a, self.b],), {}),  # single_instance takes one member
+            (([self.a],), {"basis": "perception_object_id", "object_ids": ["x"]}),  # a merge needs two
+            (([self.a, self.b],), {"basis": "perception_object_id"}),  # a merge needs its object_ids
+            (([self.a, self.b],), {"basis": "perception_object_id", "object_ids": "x"}),
+            (([self.a, self.b],), {"basis": "perception_object_id", "object_ids": [""]}),
+            (([self.a, s2],), {"basis": "perception_object_id", "object_ids": ["x"]}),  # two sessions
+            (([TrackKey(S1, 99, 1)],), {}),  # unknown track
+            (([TrackKey(S1, 7, 3)],), {}),  # an instance that does not exist yet
+            (([self.a],), {"evidence": {"x": float("nan")}}),
+        ]
+        before = self.g.to_dict()
+        for args, kw in bad:
+            with self.subTest(args=args, kw=kw), self.assertRaises(GraphError):
+                self.g.add_object(*args, **kw)
+        self.assertEqual(self.g.to_dict(), before)
+
+    def test_a_track_instance_belongs_to_one_object(self):
+        self.g.add_object([self.a])
+        for members, basis in (([self.a], "single_instance"), ([self.a, self.b], "perception_object_id")):
+            with self.subTest(basis=basis), self.assertRaises(GraphError):
+                self.g.add_object(members, basis, ["x"] if basis != "single_instance" else ())
+        self.assertIsNone(self.g.object_of(self.b))
+
+    def test_later_detection_cannot_make_merged_members_overlap(self):
+        g = MemoryGraph()
+        g.add_session(S1, VIDEO)
+        a = detected(g, 7, 1.0, 2.0)  # still open
+        b = detected(g, 40, 5.0, 6.0)
+        g.add_object([a, b], "perception_object_id", ["obj-1"])
+        before = g.to_dict()
+        with self.assertRaises(GraphError):
+            seen(g, "obs-late", a, 5.5)  # 7#1 would now overlap 40#1
+        self.assertEqual(g.to_dict(), before)
+        seen(g, "obs-ok", a, 3.0)  # still before 40#1 starts
+        self.assertEqual(g.get(a).last_seen, 3.0)
+
+    def test_unknown_track_for_object_of(self):
+        with self.assertRaises(GraphError):
+            self.g.object_of(TrackKey(S1, 99, 1))
+
+    def test_object_key_rules(self):
+        self.assertEqual(OBJECT_BASES, ("single_instance", "perception_object_id"))
+        for args in (("", 7, 1), (S1, -1, 1), (S1, 7, 0), (S1, True, 1)):
+            with self.subTest(args=args), self.assertRaises(GraphError):
+                ObjectKey(*args)
+        self.g.add_object([self.a])
+        kinds = [n["kind"] for n in self.g.to_dict()["nodes"]]
+        self.assertEqual(kinds[-1], "ObjectNode")  # objects export after every evidence kind
+
+    def test_export_is_independent_of_insertion_order(self):
+        def build(order):
+            g = MemoryGraph()
+            g.add_session(S1, VIDEO)
+            keys = [detected(g, 7, 1.0, close=True), detected(g, 7, 3.0), detected(g, 9, 2.0)]
+            g.add_object([keys[2]])
+            pair = [keys[0], keys[1]] if order else [keys[1], keys[0]]
+            g.add_object(pair, "perception_object_id", ["b", "a", "a"], {"z": 1, "a": [1]})
+            return json.dumps(g.to_dict())
+        self.assertEqual(build(0), build(1))
+        self.assertIn('"object_ids": ["a", "b"]', build(0))
+
+
+class DuplicateEdgeTests(unittest.TestCase):
+    def setUp(self):
+        self.g = MemoryGraph()
+        self.g.add_session(S1, VIDEO)
+        ev = dict(priority=0.5, vlm_requested=True, evidence={"track_end": "lost"})
+        self.e1 = self.g.add_event(EventKey(S1, "ev-1"), "object_disappeared", 2.0, meta={"t_sent_wall": "a"},
+                                   **ev).key
+        self.e2 = self.g.add_event(EventKey(S1, "ev-2"), "object_disappeared", 2.0, meta={"t_sent_wall": "b"},
+                                   **ev).key
+        self.e3 = self.g.add_event(EventKey(S1, "ev-3"), "object_disappeared", 2.0, **ev).key
+        self.other = self.g.add_event(EventKey(S1, "ev-4"), "object_disappeared", 2.0, priority=0.6,
+                                      vlm_requested=True, evidence={"track_end": "lost"}).key
+
+    def test_duplicate_needs_the_same_content(self):
+        self.g.add_edge("EVENT_DUPLICATE_OF", self.e2, self.e1)  # only the send time differs
+        before = self.g.to_dict()
+        with self.assertRaises(GraphError):
+            self.g.add_edge("EVENT_DUPLICATE_OF", self.other, self.e1)  # a different priority
+        a1 = self.g.add_vlm_answer(VlmAnswerKey(S1, "obs-1"), 2.0, "ev-1", 1).key
+        a2 = self.g.add_vlm_answer(VlmAnswerKey(S1, "obs-2"), 2.0, "ev-1", 2).key
+        with self.assertRaises(GraphError):
+            self.g.add_edge("ANSWER_DUPLICATE_OF", a2, a1)  # a different object count
+        with self.assertRaises(GraphError):
+            self.g.add_edge("EVENT_DUPLICATE_OF", a2, a1)  # wrong node kinds
+        self.assertEqual([e.type for e in self.g.edges()], ["EVENT_DUPLICATE_OF"])
+        self.assertEqual({k: v for k, v in self.g.to_dict().items() if k != "nodes"},
+                         {k: v for k, v in before.items() if k != "nodes"})
+
+    def test_chains_and_double_marking_are_refused(self):
+        self.g.add_edge("EVENT_DUPLICATE_OF", self.e2, self.e1)
+        for src, dst in ((self.e3, self.e2),  # pointing at a duplicate
+                         (self.e2, self.e3),  # marked twice
+                         (self.e1, self.e3)):  # a first report with duplicates cannot become one
+            with self.subTest(src=str(src), dst=str(dst)), self.assertRaises(GraphError):
+                self.g.add_edge("EVENT_DUPLICATE_OF", src, dst)
+        with self.assertRaises(GraphError):
+            self.g.add_edge("EVENT_DUPLICATE_OF", self.e1, self.e1)
+        self.g.add_edge("EVENT_DUPLICATE_OF", self.e3, self.e1)  # several duplicates of one first report
+        self.assertEqual(sorted(str(e.source) for e in self.g.edges_to(self.e1, "EVENT_DUPLICATE_OF")),
+                         [str(self.e2), str(self.e3)])
+
+    def test_duplicates_never_cross_sessions(self):
+        self.g.add_session(S2, VIDEO)
+        far = self.g.add_event(EventKey(S2, "ev-1"), "object_disappeared", 2.0, priority=0.5, vlm_requested=True,
+                               evidence={"track_end": "lost"}).key
+        with self.assertRaises(GraphError):
+            self.g.add_edge("EVENT_DUPLICATE_OF", far, self.e1)
 
 
 class IsolationTests(unittest.TestCase):
