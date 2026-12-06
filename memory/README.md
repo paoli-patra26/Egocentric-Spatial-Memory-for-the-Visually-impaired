@@ -168,7 +168,15 @@ reported as `spatial_layer_failure`):
   evidence and computes status, first / last time and support from it:
   - `co_visible` (status `observed`): both were detected (visible, held or occluded) in the same detector
     frame. Evidence: the sightings; support: the number of shared frames. It means "in view at the same
-    moment", not "near each other": no distance or direction is derived from boxes.
+    moment", not "near each other": no distance or direction is derived from boxes. A frame is identified
+    by `graph.detector_frame()`: the capture time plus the message's `frame_ref.frame_id`, scoped to the
+    message's sender (`source.component` and `source.model`). Two different `frame_id`s at the same timestamp
+    are two frames, and equal `frame_id`s from different senders are never assumed to be one frame: the
+    contract allows two detector components (`detector`, `tracker`) and does not say that they share one
+    frame numbering. When a message has no `frame_id`, only the objects of
+    that one observation message are known to share a frame: messages without a `frame_id` (or one with and
+    one without) are never joined, even at the same timestamp. No frame identity is invented.
+    `detail.frame_identity` records which rule identified the shared frames (`frame_id`, `same_message`).
   - `same_place` (status `inferred`): both were claimed at the same anchor while both claims held. A claim
     holds from its capture time until the next location evidence about that instance, its reported
     disappearance, or the start of a camera gap, whichever comes first. `detail.basis` is
@@ -368,7 +376,7 @@ Spatial layer (2.4) on the same handoff, input SHA-256 unchanged, `memory.spatia
 | --- | --- |
 | Location evidence | 399 sightings with location `unknown`; 6 `described` VLM claims (relation ON, no anchor) for tracks 25, 65, 115, 199 (two) and 214; 28 event locations, all `unknown` (23 `to_location`, 5 `from_location`) |
 | Places | 0: no message names an anchor, so no `PlaceNode`, `AT_PLACE` or `EVENT_*_PLACE` |
-| Relations | 15 `co_visible` pairs over 315 pair-frames (125 detector frames with 2 to 4 tracks); 0 `same_place` |
+| Relations | 15 `co_visible` pairs over 315 pair-frames (125 detector frames with 2 to 4 tracks); 0 `same_place`. Every detector message has a `frame_id`, one message per timestamp, so all frames are identified by `frame_id` |
 | Location status at session end | the 5 described tracks are `stale`: each description was captured at the same time as that track's disappearance report |
 | Issues | 0 errors, 0 warnings; 3 `relation_with_ambiguous_identity` (all involve track 25); 0 conflicts, 0 anchor changes |
 | Graph | 505 nodes (+15 `SpatialRelationNode`), 513 edges (+30 `INVOLVES`) |
@@ -399,7 +407,10 @@ geometry that the handoff does not contain. The rules that use them are covered 
 - Unknown locations are not stored as claims (counted in `report.counts`).
 - Spatial relations are only `co_visible` (same detector frame) and `same_place` (same perception anchor).
   There is no geometry: boxes are not turned into near / left of / on top of, and free-text descriptions are
-  never parsed. `co_visible` does not mean close together.
+  never parsed. `co_visible` does not mean close together. Without a `frame_id`, objects sent in separate
+  messages for one frame are not related, and two senders reporting the same frame are not related
+  either (missed, never invented). Person A's pipeline today sends all detections from one sender
+  (`tracker`), numbered by its one frame source, so this costs nothing on current data.
 - A `same_place` claim holds until newer evidence, a disappearance or a camera gap; detections without a
   location do not end it (they only make it `stale`), so two claims far apart in time can still be paired
   (`closest_claims_apart` shows how far). Anchors are only as good as perception's anchor ids; none have

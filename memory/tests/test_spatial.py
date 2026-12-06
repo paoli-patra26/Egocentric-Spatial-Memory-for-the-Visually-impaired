@@ -27,6 +27,7 @@ for p in (str(ROOT), str(HERE)):
         sys.path.insert(0, p)
 
 import test_build_graph as B  # noqa: E402  (message builders; imported as a module so its tests are not re-run)
+from test_build_graph import differ  # noqa: E402
 from memory.build_graph import build_graph  # noqa: E402
 from memory.graph import (  # noqa: E402
     EventKey, EventNode, GraphError, LocationClaimKey, MemoryGraph, ObjectKey, PlaceKey, PlaceNode, SessionKey,
@@ -56,6 +57,11 @@ UNKNOWN = {"location_id": "unknown", "relation": "UNKNOWN", "basis": "unknown"} 
 def geo(location_id="unknown", relation="ON"):
     """A detector-geometry location (no text)."""
     return {"location_id": location_id, "relation": relation, "basis": "detector_geometry"}
+
+
+def frame(m, frame_id="absent"):
+    """Message m with another frame_ref.frame_id, or with no frame_id at all."""
+    return differ(m, frame_ref={} if frame_id == "absent" else {"frame_id": frame_id})
 
 
 def ingest(*msgs):
@@ -376,10 +382,57 @@ class CoVisibleTests(Base):
                       obs(3, 3.0, det(7)), obs(4, 4.0, det(9)), *told(1, 3.0, (9, anchor("unknown", "on the desk"))))
         (cv,) = rels(out, "co_visible")
         self.assertEqual((cv.a, cv.b, cv.status, cv.support, cv.first_t, cv.last_t, dict(cv.detail)),
-                         (str(tk(7)), str(tk(9)), "observed", 2, 1.0, 2.0, {}))
+                         (str(tk(7)), str(tk(9)), "observed", 2, 1.0, 2.0, {"frame_identity": ("frame_id",)}))
         (fact,) = [f for f in spatial_facts(out.graph) if f.predicate == "co_visible_with"]
         self.assertEqual((fact.status, fact.provenance, fact.basis, fact.relation),
                          ("observed", "observed", None, None))
+        self.check(out)
+
+    def test_different_frames_at_one_timestamp_are_not_one_frame(self):
+        out = spatial(frame(obs(1, 1.0, det(7)), 30), frame(obs(2, 1.0, det(9)), 31))  # regression: grouped by t
+        self.assertEqual(rels(out, "co_visible"), [])
+        self.assertEqual(len([s for s in out.graph.nodes() if hasattr(s, "provenance")]), 2)  # both still stored
+        self.check(out)
+
+    def test_one_frame_reported_in_two_messages_is_one_frame(self):
+        out = spatial(frame(obs(1, 1.0, det(7)), 30), frame(obs(2, 1.0, det(9)), 30),
+                      frame(obs(3, 2.0, det(7)), 60), frame(obs(4, 2.0, det(9)), 61))
+        (cv,) = rels(out, "co_visible")
+        self.assertEqual((cv.support, cv.first_t, cv.last_t, cv.detail["frame_identity"]),
+                         (1, 1.0, 1.0, ("frame_id",)))  # frame 30 only; frames 60 and 61 are different
+        self.check(out)
+
+    def test_equal_frame_ids_from_two_senders_are_not_one_frame(self):
+        detector = {"module": "perception", "component": "detector", "model": "yolo26n.pt"}
+        other_model = {"module": "perception", "component": "tracker", "model": "yolo26n.pt"}
+        for why, source in {"another component": detector, "another model": other_model}.items():
+            with self.subTest(why):
+                out = spatial(frame(obs(1, 1.0, det(7)), 30),
+                              differ(frame(obs(2, 1.0, det(9)), 30), source=source))
+                self.assertEqual(rels(out, "co_visible"), [])  # same time and frame_id, but two counters
+                self.check(out)
+        same = spatial(differ(frame(obs(1, 1.0, det(7)), 30), source=detector),
+                       differ(frame(obs(2, 1.0, det(9)), 30), source=detector))
+        (cv,) = rels(same, "co_visible")
+        self.assertEqual((cv.support, cv.detail["frame_identity"]), (1, ("frame_id",)))
+        self.check(same)
+
+    def test_without_frame_id_only_one_message_is_one_frame(self):
+        one = spatial(frame(obs(1, 1.0, det(7), det(9))))
+        (cv,) = rels(one, "co_visible")
+        self.assertEqual((cv.support, cv.detail["frame_identity"]), (1, ("same_message",)))
+        self.check(one)
+        for why, msgs in {"two messages": (frame(obs(1, 1.0, det(7))), frame(obs(2, 1.0, det(9)))),
+                          "one with a frame_id": (frame(obs(1, 1.0, det(7)), 30), frame(obs(2, 1.0, det(9))))}.items():
+            with self.subTest(why):
+                out = spatial(*msgs)
+                self.assertEqual(rels(out, "co_visible"), [])  # never assumed to be one frame
+                self.check(out)
+
+    def test_mixed_frame_identities_are_both_recorded(self):
+        out = spatial(obs(1, 1.0, det(7), det(9)), frame(obs(2, 2.0, det(7), det(9))))
+        (cv,) = rels(out, "co_visible")
+        self.assertEqual((cv.support, cv.detail["frame_identity"]), (2, ("frame_id", "same_message")))
         self.check(out)
 
     def test_held_and_occluded_count_as_seen(self):

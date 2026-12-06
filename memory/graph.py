@@ -70,6 +70,7 @@ Never imports torch, sqlite3, perception or the old prototype modules, and does 
 """
 from __future__ import annotations
 
+import json
 import math
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
@@ -84,7 +85,7 @@ TRACK_STATUSES = ("visible", "not_currently_visible", "possibly_carried")
 # Stage 2.3: why the track instances of one memory object are one object
 OBJECT_BASES = ("single_instance", "perception_object_id")
 # Stage 2.4: spatial relation -> its status. co_visible: both instances detected (visible / held / occluded)
-# in the same detector frame (capture time); it says nothing about distance. same_place: both instances
+# in the same detector frame (see detector_frame); it says nothing about distance. same_place: both instances
 # claimed at the same known place anchor while both claims held; inferred by memory from those claims.
 SPATIAL_RELATIONS = MappingProxyType({"co_visible": "observed", "same_place": "inferred"})
 UNKNOWN_LOCATION = "unknown"  # the contract's "no anchor" location_id
@@ -592,6 +593,35 @@ def _plain(v):
             out.update(class_votes=_plain(v.class_votes), label=v.label, status=v.status)
         return out
     return v
+
+
+FRAME_IDENTITIES = ("frame_id", "same_message")  # how detector_frame() identified a sighting's frame
+
+
+def frame_sender(node: SightingNode) -> str:
+    """The sender of a sighting's message, as the contract names it: source.component and source.model (None
+    when not sent), as a canonical JSON string. The contract numbers frames "in the video / stream" without
+    saying whose counter that is, and allows two detector-provenance components (detector, tracker) in one
+    session, so a frame_id is only comparable between messages of the same sender."""
+    return json.dumps([node.source_component, node.meta.get("source_model")], default=str)
+
+
+def detector_frame(node: SightingNode) -> tuple:
+    """The detector frame a sighting comes from, as a sortable key (capture time first).
+
+    - (t, "frame_id", sender, n): the message's frame_ref.frame_id n (kept in the sighting's meta by
+      build_graph), scoped to its sender (frame_sender). Two sightings are in one frame only if they have the
+      same capture time, the same sender AND the same frame_id: different frame_ids at one timestamp are
+      different frames, and equal frame_ids from different senders are never assumed to be one frame (the
+      contract does not promise one frame numbering shared by all senders).
+    - (t, "same_message", msg_id): no frame_id was sent. One observation message reports one frame, so only
+      sightings of that same message are known to share it; sightings of different messages without a
+      frame_id are never assumed to be one frame, even at the same capture time. No frame identity is invented.
+    A frame_id that is not a non-negative int (impossible for contract messages) counts as absent."""
+    fid = node.meta.get("frame_id")
+    if isinstance(fid, int) and not isinstance(fid, bool) and fid >= 0:
+        return (node.t, "frame_id", frame_sender(node), fid)
+    return (node.t, "same_message", node.key.msg_id)
 
 
 # ------------------------------------------------------------------ the graph
@@ -1157,8 +1187,9 @@ class MemoryGraph:
         """Add a spatial relation and its INVOLVES edges. All or nothing.
 
         The graph checks the evidence and derives everything countable from it:
-        - co_visible: detector sightings ('observed', state visible / held / occluded) of a and b only; at every
-          capture time in the evidence both a and b were detected. support = number of shared frames.
+        - co_visible: detector sightings ('observed', state visible / held / occluded) of a and b only; in every
+          detector frame in the evidence (detector_frame: capture time plus the sender's frame_id, or the same
+          message when no frame_id was sent) both a and b were detected. support = number of shared frames.
         - same_place: location claims of a and b only, every one naming key.place (whose PlaceNode must
           exist), at least one of each. support = number of claims. Whether the claims held at the same time
           is the caller's decision (memory/spatial.py), recorded in detail.
@@ -1185,11 +1216,12 @@ class MemoryGraph:
                 if n.provenance != "observed" or n.state not in SEEN_STATES:
                     raise GraphError(f"co_visible evidence must be detector sightings in a seen state, not {n.key} "
                                      f"({n.provenance}, {n.state})")
-                frames.setdefault(n.t, set()).add(n.key.track)
-            missing = [t for t, tracks in frames.items() if tracks != {key.a, key.b}]
+                frames.setdefault(detector_frame(n), set()).add(n.key.track)
+            missing = [f for f, tracks in frames.items() if tracks != {key.a, key.b}]
             if missing:
-                raise GraphError(f"co_visible: at {sorted(missing)} only one of {key.a}, {key.b} was detected")
-            support, times = len(frames), sorted(frames)
+                raise GraphError(f"co_visible: in frame(s) {sorted(missing)} only one of {key.a}, {key.b} was "
+                                 "detected")
+            support, times = len(frames), sorted(f[0] for f in frames)
         else:
             self._require(PlaceKey(key.session_id, key.place), PlaceKey)
             for n in nodes:

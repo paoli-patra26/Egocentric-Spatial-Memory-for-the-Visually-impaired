@@ -22,6 +22,11 @@ Spatial layer (resolve_spatial: one graph transaction; a refused change rolls al
   support from it):
     co_visible (observed): both detected (visible / held / occluded) in the same detector frame. It means
       "in view at the same moment", not near each other; no distance or direction is derived from boxes.
+      A frame is identified by graph.detector_frame: capture time plus frame_ref.frame_id, scoped to the
+      message's sender (source component and model: the contract does not promise one frame numbering for
+      all senders); when no frame_id was sent, only the objects of one observation message share a frame.
+      Different frame_ids, equal frame_ids from different senders, or different messages without a frame_id
+      are never treated as one frame. detail.frame_identity says which rule identified the shared frames.
     same_place (inferred): both claimed at the same anchor while both claims held. A claim holds from its
       capture time until the next location evidence about that instance, its reported disappearance, or the
       start of a camera gap (after a gap nothing is known, so nothing is assumed). Claims made at one capture
@@ -58,7 +63,7 @@ from memory.build_graph import BuildReport, BuildResult
 from memory.graph import (
     SEEN_STATES, UNKNOWN_LOCATION, EventKey, EventNode, GraphConfig, GraphError, LocationClaimKey, LocationClaimNode,
     MemoryGraph, ObjectKey, ObjectNode, PlaceKey, PlaceNode, SessionKey, SightingKey, SightingNode,
-    SpatialRelationKey, SpatialRelationNode, TrackKey, TrackNode, VlmAnswerNode, _capture_time,
+    SpatialRelationKey, SpatialRelationNode, TrackKey, TrackNode, VlmAnswerNode, _capture_time, detector_frame,
 )
 from memory.ingest import IngestResult
 from memory.objects import ObjectReport, ObjectResult, build_memory
@@ -495,15 +500,17 @@ class _Planner:
         for k, sightings in self.ev.sightings.items():
             for s in sightings:
                 if s.provenance == "observed" and s.state in SEEN_STATES:
-                    frames[s.t][k].append(s.key)
+                    frames[detector_frame(s)][k].append(s.key)
         pairs: dict[tuple[TrackKey, TrackKey], list[SightingKey]] = defaultdict(list)
-        for t in sorted(frames):
-            tracks = frames[t]
+        identity: dict[tuple[TrackKey, TrackKey], set[str]] = defaultdict(set)
+        for frame in sorted(frames):
+            tracks = frames[frame]
             for a, b in combinations(sorted(tracks), 2):
                 pairs[(a, b)] += tracks[a] + tracks[b]
+                identity[(a, b)].add(frame[1])
         for (a, b), evidence in sorted(pairs.items()):
             self.relations.append((SpatialRelationKey(self.ev.sid, "co_visible", a, b), evidence,
-                                   self.caveats(a, b, {})))
+                                   self.caveats(a, b, {"frame_identity": tuple(sorted(identity[(a, b)]))})))
 
     def validity_end(self, k: TrackKey, t) -> Any:
         """Until when a claim about k made at t holds: the next location evidence about k, its reported
