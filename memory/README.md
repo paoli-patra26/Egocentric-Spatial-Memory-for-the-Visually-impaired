@@ -13,6 +13,7 @@ under `memory/data/`).
 | `graph.py` | 2.1 | `MemoryGraph`: typed nodes (session, track instance, sighting, location claim, event, VLM answer; memory object since 2.3), validated edges, track lifecycle, rollback transactions, deterministic `to_dict()`. |
 | `build_graph.py` | 2.2 | `build_graph(IngestResult) -> BuildResult(graph, report)`: maps every accepted message into the graph and reports anything it could not represent. Since 2.3 it also folds exact re-sends (Deduplication). |
 | `objects.py` | 2.3 | `resolve_objects(BuildResult)` / `build_memory(IngestResult)`: memory-level objects over track instances, `POSSIBLY_SAME_AS` identity links with reasons, and time views `object_state` / `object_history`. |
+| `retrieval.py` | 3 | `Retriever.ask(question)` / `retrieve(RetrievalQuery)`: read-only retrieval of objects, events, presence over time and location claims, with cited evidence, ambiguity and caveat flags for Stage 4. See [RETRIEVAL.md](RETRIEVAL.md). |
 | `tests/` | | `python -m unittest discover -s memory/tests` |
 
 ## Building a graph
