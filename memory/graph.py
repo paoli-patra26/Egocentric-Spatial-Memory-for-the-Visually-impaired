@@ -3,14 +3,18 @@
 Stage 2.1 built the structures; Stage 2.2 added what the message builder (memory/build_graph.py) needs:
 VLM answer nodes, raw message metadata on evidence nodes, "seen" detector states, a new-instance call for
 reused track ids, and transactions. Stage 2.3 added memory-level objects (ObjectKey / ObjectNode, INSTANCE_OF)
-and duplicate-report edges (EVENT_DUPLICATE_OF, ANSWER_DUPLICATE_OF). This module still handles no messages
-itself; memory/objects.py decides identities.
+and duplicate-report edges (EVENT_DUPLICATE_OF, ANSWER_DUPLICATE_OF). Stage 2.4 added place anchors
+(PlaceKey / PlaceNode, AT_PLACE, EVENT_FROM_PLACE, EVENT_TO_PLACE) and evidence-checked spatial relations
+between track instances (SpatialRelationKey / SpatialRelationNode, INVOLVES). This module still handles no
+messages itself; memory/objects.py decides identities and memory/spatial.py decides spatial relations.
 
 What lives here
 - Keys: SessionKey, TrackKey (session_id, track_id, instance), SightingKey, LocationClaimKey, EventKey,
   VlmAnswerKey (session_id, msg_id), ObjectKey (session_id, track_id, instance of its founding track
-  instance). The structured fields ARE the identity; str(key) is only for display.
-- Nodes: SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode, ObjectNode (frozen
+  instance), PlaceKey (session_id, location_id), SpatialRelationKey (session_id, relation, a, b, place).
+  The structured fields ARE the identity; str(key) is only for display.
+- Nodes: SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode, ObjectNode,
+  PlaceNode, SpatialRelationNode (frozen
   dataclasses whose nested data is frozen too: dicts become read-only mappings, lists become tuples).
 - Edges: a fixed set of types, each allowed only between specific node kinds and never across sessions.
   SEEN_IN, IN_SESSION, CLAIMS_LOCATION and IN_ANSWER are structural: the graph creates them itself.
@@ -19,6 +23,10 @@ What lives here
   INSTANCE_OF (track instance -> memory object) is structural, created by add_object only.
   EVENT_DUPLICATE_OF / ANSWER_DUPLICATE_OF mark a report whose content equals an earlier one (only the msg_id
   and send time differ); the graph checks the content and that each duplicate points at a first report.
+  AT_PLACE links a location claim to the place its location_id names; EVENT_FROM_PLACE / EVENT_TO_PLACE link
+  an event to the place its from_location / to_location names (checked against the stored values).
+  INVOLVES (spatial relation -> each of its two track instances) is structural, created by
+  add_spatial_relation only.
 - MemoryGraph: the container. All changes go through its methods. Nothing is ever removed.
   transaction() groups several changes so they apply completely or not at all.
 - GraphConfig: identity-link settings, stored for Stage 2.5 and not used yet.
@@ -44,7 +52,11 @@ Rules kept on purpose
   >= 0 and stay integers (no precision loss). Units are never guessed from a value's size.
 - Identifiers (session_id, msg_id, cause_msg_id, source_component, request_ref) are non-empty strings;
   free text (description, location text) is a string or None. Nothing is converted silently.
-- Location claims keep the contract's relation, text, basis and location_id exactly as received.
+- Location claims keep the contract's relation, text, basis and location_id exactly as received, and must
+  satisfy the contract's own rules (basis 'unknown' means everything unknown; 'vlm_text' needs its text).
+- A place is only ever a location_id perception sent (never 'unknown', never invented). A spatial relation
+  is checked against its evidence: the graph computes its times and support from the evidence nodes, so a
+  relation cannot claim more than its evidence shows.
 - meta (on sightings, events and VLM answers) keeps raw message fields the graph does not interpret
   (frame references, send time, model names, ...), deep-frozen, finite numbers only.
 - to_dict() is deterministic: the same content gives the same output whatever the insertion order.
@@ -71,6 +83,11 @@ from shared.schemas.messages import (
 TRACK_STATUSES = ("visible", "not_currently_visible", "possibly_carried")
 # Stage 2.3: why the track instances of one memory object are one object
 OBJECT_BASES = ("single_instance", "perception_object_id")
+# Stage 2.4: spatial relation -> its status. co_visible: both instances detected (visible / held / occluded)
+# in the same detector frame (capture time); it says nothing about distance. same_place: both instances
+# claimed at the same known place anchor while both claims held; inferred by memory from those claims.
+SPATIAL_RELATIONS = MappingProxyType({"co_visible": "observed", "same_place": "inferred"})
+UNKNOWN_LOCATION = "unknown"  # the contract's "no anchor" location_id
 # Tie-break for status entries with the same capture time: the later item in this tuple wins, so a
 # disappearance decided for the last-seen moment outranks the sighting at that same moment.
 _STATUS_RANK = {s: i for i, s in enumerate(TRACK_STATUSES)}
@@ -289,6 +306,57 @@ class ObjectKey:
         return f"obj:{self.session_id}:{self.track_id}#{self.instance}"
 
 
+@dataclass(frozen=True, order=True)
+class PlaceKey:
+    """Stage 2.4: a place anchor perception named (a location_id other than 'unknown'), inside one session.
+    Anchor ids are not compared across sessions."""
+    session_id: str
+    location_id: str
+
+    def __post_init__(self):
+        _ident("session_id", self.session_id)
+        _ident("location_id", self.location_id)
+        if self.location_id == UNKNOWN_LOCATION:
+            raise GraphError("'unknown' is not a place: it means no anchor applies")
+
+    def __str__(self):
+        return f"plc:{self.session_id}:{self.location_id}"
+
+
+@dataclass(frozen=True, order=True)
+class SpatialRelationKey:
+    """Stage 2.4: one spatial relation between two track instances of one session. Both relations are
+    symmetric, so a < b always. place: the location_id for same_place, "" for co_visible."""
+    session_id: str
+    relation: str
+    a: TrackKey
+    b: TrackKey
+    place: str = ""
+
+    def __post_init__(self):
+        _ident("session_id", self.session_id)
+        if self.relation not in SPATIAL_RELATIONS:
+            raise GraphError(f"unknown spatial relation {self.relation!r}; allowed: {tuple(SPATIAL_RELATIONS)}")
+        for name in ("a", "b"):
+            k = getattr(self, name)
+            if not isinstance(k, TrackKey):
+                raise GraphError(f"{name} must be a TrackKey, got {type(k).__name__}")
+            if k.session_id != self.session_id:
+                raise GraphError(f"{name} {k} is not in session {self.session_id}")
+        if not self.a < self.b:
+            raise GraphError(f"a must sort before b and differ from it ({self.a}, {self.b})")
+        if not isinstance(self.place, str):
+            raise GraphError("place must be a string")
+        if self.relation == "same_place":
+            PlaceKey(self.session_id, self.place)  # a real anchor id
+        elif self.place != "":
+            raise GraphError(f"{self.relation} has no place")
+
+    def __str__(self):
+        pair = f"{self.a.track_id}#{self.a.instance}~{self.b.track_id}#{self.b.instance}"
+        return f"spr:{self.session_id}:{self.relation}:{pair}" + (f"@{self.place}" if self.place else "")
+
+
 def _check_evidence_key(key):
     _ident("session_id", key.session_id)
     _ident("msg_id", key.msg_id)
@@ -298,9 +366,10 @@ def _check_evidence_key(key):
         raise GraphError(f"key session {key.session_id} differs from its track's session {key.track.session_id}")
 
 
-NodeKey = Union[SessionKey, TrackKey, SightingKey, LocationClaimKey, EventKey, VlmAnswerKey, ObjectKey]
+NodeKey = Union[SessionKey, TrackKey, SightingKey, LocationClaimKey, EventKey, VlmAnswerKey, ObjectKey, PlaceKey,
+                SpatialRelationKey]
 _KIND_ORDER = {SessionKey: 0, TrackKey: 1, SightingKey: 2, LocationClaimKey: 3, EventKey: 4, VlmAnswerKey: 5,
-               ObjectKey: 6}
+               ObjectKey: 6, PlaceKey: 7, SpatialRelationKey: 8}
 
 
 def _flat(key) -> tuple:
@@ -434,7 +503,27 @@ class ObjectNode:
     evidence: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # why, deeply read-only
 
 
-Node = Union[SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode, ObjectNode]
+@dataclass(frozen=True)
+class PlaceNode:
+    """Stage 2.4: a place anchor perception named. Claims and events point at it (AT_PLACE, EVENT_*_PLACE)."""
+    key: PlaceKey
+
+
+@dataclass(frozen=True)
+class SpatialRelationNode:
+    """Stage 2.4: a spatial relation with the evidence it rests on. status, first_t, last_t and support are
+    computed by the graph from the evidence (see MemoryGraph.add_spatial_relation), never given."""
+    key: SpatialRelationKey
+    status: str  # SPATIAL_RELATIONS[relation]: observed / inferred
+    first_t: Union[int, float]
+    last_t: Union[int, float]
+    support: int  # co_visible: shared frames; same_place: claims
+    evidence: tuple  # sorted SightingKeys (co_visible) or LocationClaimKeys (same_place)
+    detail: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # why / caveats, read-only
+
+
+Node = Union[SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode, ObjectNode,
+             PlaceNode, SpatialRelationNode]
 
 
 # ------------------------------------------------------------------ edges
@@ -450,9 +539,15 @@ EDGE_TYPES = MappingProxyType({
     "INSTANCE_OF": (TrackKey, ObjectKey),  # Stage 2.3: a track instance -> its memory object
     "EVENT_DUPLICATE_OF": (EventKey, EventKey),  # a repeated report -> the first report of the same content
     "ANSWER_DUPLICATE_OF": (VlmAnswerKey, VlmAnswerKey),
+    "AT_PLACE": (LocationClaimKey, PlaceKey),  # Stage 2.4: a claim -> the anchor its location_id names
+    "EVENT_FROM_PLACE": (EventKey, PlaceKey),  # an event -> the anchor its from_location names
+    "EVENT_TO_PLACE": (EventKey, PlaceKey),  # an event -> the anchor its to_location names
+    "INVOLVES": (SpatialRelationKey, TrackKey),  # a spatial relation -> each of its two track instances
 })
 # created by the graph only
-STRUCTURAL_EDGE_TYPES = frozenset({"IN_SESSION", "SEEN_IN", "CLAIMS_LOCATION", "IN_ANSWER", "INSTANCE_OF"})
+STRUCTURAL_EDGE_TYPES = frozenset({"IN_SESSION", "SEEN_IN", "CLAIMS_LOCATION", "IN_ANSWER", "INSTANCE_OF",
+                                   "INVOLVES"})
+PLACE_EDGE_TYPES = MappingProxyType({"EVENT_FROM_PLACE": "from_location", "EVENT_TO_PLACE": "to_location"})
 DUPLICATE_EDGE_TYPES = frozenset({"EVENT_DUPLICATE_OF", "ANSWER_DUPLICATE_OF"})
 UNDIRECTED_EDGE_TYPES = frozenset({"POSSIBLY_SAME_AS"})  # stored once, smaller key first
 
@@ -850,6 +945,11 @@ class MemoryGraph:
             raise GraphError(f"unknown location basis {basis!r}")
         _ident("location_id", location_id)
         text = _opt_text("text", text)
+        # the contract's own rules (Stage 2.4): malformed spatial evidence is refused, never repaired
+        if basis == "unknown" and (location_id != UNKNOWN_LOCATION or relation != "UNKNOWN" or text):
+            raise GraphError("basis 'unknown' requires location_id 'unknown', relation UNKNOWN and no text")
+        if basis == "vlm_text" and not text:
+            raise GraphError("basis 'vlm_text' requires the VLM's text")
         if key in self._nodes:
             raise GraphError(f"node already exists: {key}")
         node = self._add(LocationClaimNode(key, t, relation, basis, location_id, text))
@@ -941,6 +1041,15 @@ class MemoryGraph:
                     raise GraphError(f"{target} is itself a duplicate of {e.target}; link to the first report")
                 if e.type == edge_type and e.target == source:
                     raise GraphError(f"{source} already has duplicates; it cannot become a duplicate itself")
+        if edge_type == "AT_PLACE" and src_node.location_id != target.location_id:
+            raise GraphError(f"AT_PLACE: claim {source} names {src_node.location_id!r}, not {target.location_id!r}")
+        if edge_type in PLACE_EDGE_TYPES:
+            loc = src_node.meta.get(PLACE_EDGE_TYPES[edge_type])
+            if not isinstance(loc, Mapping) or loc.get("location_id") != target.location_id:
+                raise GraphError(f"{edge_type}: event {source} has no {PLACE_EDGE_TYPES[edge_type]} naming "
+                                 f"{target.location_id!r}")
+        if edge_type == "INVOLVES" and target not in (source.a, source.b):
+            raise GraphError(f"INVOLVES must point at one of the relation's own instances ({source.a}, {source.b})")
         if edge_type in UNDIRECTED_EDGE_TYPES and _sort_key(target) < _sort_key(source):
             source, target = target, source  # one canonical direction
         ident = (edge_type, source, target)
@@ -1035,6 +1144,84 @@ class MemoryGraph:
     def objects_in(self, session_id: str) -> list[ObjectNode]:
         return [self._nodes[k] for k in sorted(
             (k for k in self._nodes if isinstance(k, ObjectKey) and k.session_id == session_id), key=_sort_key)]
+
+    # ---- places and spatial relations (Stage 2.4)
+    def add_place(self, session_id: str, location_id: str) -> PlaceNode:
+        """Add a place anchor named by perception (a location_id other than 'unknown')."""
+        key = PlaceKey(session_id, location_id)
+        self._require(SessionKey(session_id), SessionKey)
+        return self._add(PlaceNode(key))
+
+    def add_spatial_relation(self, key: SpatialRelationKey, evidence,
+                             detail: Optional[Mapping] = None) -> SpatialRelationNode:
+        """Add a spatial relation and its INVOLVES edges. All or nothing.
+
+        The graph checks the evidence and derives everything countable from it:
+        - co_visible: detector sightings ('observed', state visible / held / occluded) of a and b only; at every
+          capture time in the evidence both a and b were detected. support = number of shared frames.
+        - same_place: location claims of a and b only, every one naming key.place (whose PlaceNode must
+          exist), at least one of each. support = number of claims. Whether the claims held at the same time
+          is the caller's decision (memory/spatial.py), recorded in detail.
+        first_t / last_t are the earliest / latest evidence time. detail: deeply frozen caveats and reasons."""
+        self._check_kind(key, SpatialRelationKey)
+        self._require(SessionKey(key.session_id), SessionKey)
+        for k in (key.a, key.b):
+            self._require(k, TrackKey)
+        if not isinstance(evidence, (list, tuple)) or not evidence:
+            raise GraphError("evidence must be a non-empty list of node keys")
+        kind = SightingKey if key.relation == "co_visible" else LocationClaimKey
+        for k in evidence:
+            self._check_kind(k, kind)
+        ev = tuple(sorted(set(evidence), key=_sort_key))
+        if len(ev) != len(evidence):
+            raise GraphError("evidence lists a node twice")
+        nodes = [self._require(k, kind) for k in ev]
+        for k in ev:
+            if k.track not in (key.a, key.b):
+                raise GraphError(f"evidence {k} is about {k.track}, not {key.a} or {key.b}")
+        if key.relation == "co_visible":
+            frames: dict = {}
+            for n in nodes:
+                if n.provenance != "observed" or n.state not in SEEN_STATES:
+                    raise GraphError(f"co_visible evidence must be detector sightings in a seen state, not {n.key} "
+                                     f"({n.provenance}, {n.state})")
+                frames.setdefault(n.t, set()).add(n.key.track)
+            missing = [t for t, tracks in frames.items() if tracks != {key.a, key.b}]
+            if missing:
+                raise GraphError(f"co_visible: at {sorted(missing)} only one of {key.a}, {key.b} was detected")
+            support, times = len(frames), sorted(frames)
+        else:
+            self._require(PlaceKey(key.session_id, key.place), PlaceKey)
+            for n in nodes:
+                if n.location_id != key.place:
+                    raise GraphError(f"same_place evidence {n.key} names {n.location_id!r}, not {key.place!r}")
+            if {k.track for k in ev} != {key.a, key.b}:
+                raise GraphError(f"same_place needs a claim of {key.a} and a claim of {key.b}")
+            support, times = len(ev), sorted(n.t for n in nodes)
+        if key in self._nodes:
+            raise GraphError(f"node already exists: {key}")
+        node = SpatialRelationNode(key, SPATIAL_RELATIONS[key.relation], times[0], times[-1], support, ev,
+                                   _freeze(detail or {}, "detail"))
+        self._nodes[key] = node
+        added = []
+        try:
+            for k in (key.a, key.b):
+                added.append(self._link("INVOLVES", key, k))
+        except GraphError:
+            for e in added:
+                del self._edges[(e.type, e.source, e.target)]
+            del self._nodes[key]
+            raise
+        return node
+
+    def places_in(self, session_id: str) -> list[PlaceNode]:
+        return [self._nodes[k] for k in sorted(
+            (k for k in self._nodes if isinstance(k, PlaceKey) and k.session_id == session_id), key=_sort_key)]
+
+    def spatial_relations_in(self, session_id: str, relation: Optional[str] = None) -> list[SpatialRelationNode]:
+        return [self._nodes[k] for k in sorted(
+            (k for k in self._nodes if isinstance(k, SpatialRelationKey) and k.session_id == session_id
+             and (relation is None or k.relation == relation)), key=_sort_key)]
 
     # ---- export
     def nodes(self) -> list[Node]:
