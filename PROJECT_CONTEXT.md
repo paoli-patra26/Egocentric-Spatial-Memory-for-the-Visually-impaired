@@ -88,4 +88,4 @@ Each person works on their own laptop with their own clone, on their own branch.
   - Track identity is conservative: class changes and ambiguous appearance events never automatically split an open track. Class changes and appearance events dated after the last detection are reported as `track_identity_ambiguous`; repeated appearance events at or before the last detection are reported as `repeated_appeared_event`. A new track instance follows only a closed one.
   - The build report separates validity (`ok`: the graph refused no change) from information completeness (`complete`: every accepted piece of information is in the graph).
 - 2026-12-06 tests: memory 233 passed (graph 101, ingestion 43, build 89); shared contract 20 passed. Real handoff (`run-20261205-testvideo-02`): 236 accepted, 0 rejected; 472 nodes, 465 edges; 7/7 VLM answers linked; `complete` and `ok` true.
-- 2026-12-06 remains: Stage 2.2 approved but not yet committed; Stage 2.3 not started.
+- 2026-12-06 remains: Stage 2.2 committed and pushed on `b/memory` at commit `4874020`, awaiting PR review and merge; Stage 2.3 not started.
