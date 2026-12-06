@@ -10,9 +10,10 @@ under `memory/data/`).
 | File | Stage | What it does |
 | --- | --- | --- |
 | `ingest.py` | Milestone 1 | Reads `messages.jsonl`, validates every line against the contract, drops duplicates, picks each session's time basis, orders messages by capture time, links VLM answers to requests, finds camera gaps. Returns an `IngestResult`. |
-| `graph.py` | 2.1 | `MemoryGraph`: typed nodes (session, track instance, sighting, location claim, event, VLM answer; memory object since 2.3), validated edges, track lifecycle, rollback transactions, deterministic `to_dict()`. |
+| `graph.py` | 2.1 | `MemoryGraph`: typed nodes (session, track instance, sighting, location claim, event, VLM answer; memory object since 2.3; place and spatial relation since 2.4), validated edges, track lifecycle, rollback transactions, deterministic `to_dict()`. |
 | `build_graph.py` | 2.2 | `build_graph(IngestResult) -> BuildResult(graph, report)`: maps every accepted message into the graph and reports anything it could not represent. Since 2.3 it also folds exact re-sends (Deduplication). |
 | `objects.py` | 2.3 | `resolve_objects(BuildResult)` / `build_memory(IngestResult)`: memory-level objects over track instances, `POSSIBLY_SAME_AS` identity links with reasons, and time views `object_state` / `object_history`. |
+| `spatial.py` | 2.4 | `resolve_spatial(...)` / `build_spatial_memory(IngestResult)`: places named by perception, evidence-checked spatial relations (`co_visible`, `same_place`), location views `location_at` / `location_history`, and `spatial_facts` for later retrieval. |
 | `retrieval.py` | 3 | `Retriever.ask(question)` / `retrieve(RetrievalQuery)`: read-only retrieval of objects, events, presence over time and location claims, with cited evidence, ambiguity and caveat flags for Stage 4. See [RETRIEVAL.md](RETRIEVAL.md). |
 | `tests/` | | `python -m unittest discover -s memory/tests` |
 
@@ -119,6 +120,96 @@ time even if perception decided it later. When a merged object reappears as a la
 follows the new instance. `object_history` lists the dated evidence: first and last detection per instance,
 class changes, non-seen detector states, VLM sightings, location claims, events, status changes and camera
 gaps.
+
+## Locations and spatial relations (Stage 2.4)
+
+```python
+from memory.ingest import ingest_file
+from memory.spatial import build_spatial_memory, location_at, location_history, spatial_facts
+
+res = build_spatial_memory(ingest_file("runs/<session_id>/messages.jsonl"))  # build -> objects -> spatial
+graph, report = res.graph, res.report
+location_at(graph, object_or_track_key, at=12.5)   # latest location evidence at capture time 12.5
+location_history(graph, object_or_track_key)       # every location claim, oldest first
+spatial_facts(graph)                               # plain facts with status, times and evidence keys
+report.summary()
+```
+
+```powershell
+.venv\Scripts\python.exe -m memory.spatial runs\<session_id>\messages.jsonl --relations
+```
+
+Exit codes as for `memory.objects`: `0` complete, `1` an error (build, object or spatial layer refused), `3`
+incomplete without errors, `2` usage error.
+
+**Location evidence is kept exactly as received.** `build_graph` stores every location that is not
+`unknown` as a location claim; event `from_location` / `to_location` stay in the event's metadata.
+`spatial.py` reads them and classifies each one (`LOCATION_KINDS`):
+
+| Kind | Meaning | Example |
+| --- | --- | --- |
+| `anchored` | names a place anchor (`location_id` other than `unknown`): an absolute location in the anchor set | `loc_table_1`, ON |
+| `described` | no anchor, only free text: a relative description, kept verbatim, never parsed or matched | "on the wooden table" |
+| `relation_only` | no anchor and no text, only a relation (e.g. detector geometry NEAR) | NEAR |
+| `unknown` | nothing supports a location (the contract default); counted, never a claim or a fact | |
+
+Nothing is invented: no coordinates, anchors, distances, directions or movement. Two identical
+descriptions are not the same place; a description never becomes an anchor. An event location is read with
+the contract's own `Location` model; one that does not validate is reported (`malformed_event_location`) and
+ignored.
+
+**Graph layer** (one graph transaction; if the graph refuses any part, all of it is rolled back and
+reported as `spatial_layer_failure`):
+
+- `PlaceNode` per anchor id perception sent, inside its session (`PlaceKey(session, location_id)`;
+  `unknown` is never a place). `AT_PLACE` links each anchored claim to it; `EVENT_FROM_PLACE` /
+  `EVENT_TO_PLACE` link events whose location names it. The graph checks that the claim or event really
+  names that anchor.
+- `SpatialRelationNode` between two track instances, `INVOLVES` each of them. The graph re-checks the
+  evidence and computes status, first / last time and support from it:
+  - `co_visible` (status `observed`): both were detected (visible, held or occluded) in the same detector
+    frame. Evidence: the sightings; support: the number of shared frames. It means "in view at the same
+    moment", not "near each other": no distance or direction is derived from boxes. A frame is identified
+    by `graph.detector_frame()`: the capture time plus the message's `frame_ref.frame_id`, scoped to the
+    message's sender (`source.component` and `source.model`). Two different `frame_id`s at the same timestamp
+    are two frames, and equal `frame_id`s from different senders are never assumed to be one frame: the
+    contract allows two detector components (`detector`, `tracker`) and does not say that they share one
+    frame numbering. When a message has no `frame_id`, only the objects of
+    that one observation message are known to share a frame: messages without a `frame_id` (or one with and
+    one without) are never joined, even at the same timestamp. No frame identity is invented.
+    `detail.frame_identity` records which rule identified the shared frames (`frame_id`, `same_message`).
+  - `same_place` (status `inferred`): both were claimed at the same anchor while both claims held. A claim
+    holds from its capture time until the next location evidence about that instance, its reported
+    disappearance, or the start of a camera gap, whichever comes first. `detail.basis` is
+    `same_capture_time` or `overlapping_validity`, with `closest_claims_apart`, the claims' bases and
+    relations. Claims in conflict are not used; two instances of one memory object are not paired.
+  - A relation involving an identity-ambiguous track instance carries `detail.identity_ambiguous` and an
+    info issue `relation_with_ambiguous_identity`.
+- Relations are between track instances, so they do not depend on identity decisions (Stage 2.3 objects are
+  only used to name subjects in reports and facts). The spatial layer can also run on a plain
+  `BuildResult`, without objects.
+
+**Location over time** (`location_at`, capture times only, in the session's own time basis, so delayed
+VLM answers land where they belong):
+
+| Status | Meaning |
+| --- | --- |
+| `unknown` | no location claim at or before `at` |
+| `latest` | the latest claim is also the latest evidence about it |
+| `stale` | newer evidence since: detections without a location, a reported disappearance, or a camera gap (`stale_reasons`, `age`) |
+| `conflicting` | the latest claims, made at one capture time, name different anchors; all are kept, none is chosen |
+
+`latest_anchored` (absolute) and `latest_described` (relative) are kept apart. Staleness never means the
+object moved, and a camera gap or a missing observation is never treated as movement. A later claim naming
+another anchor is reported as `anchor_changed` (info) and marked in `location_history`, but it is not called
+movement; only perception's own events (e.g. `object_moved` with its `to_location`) say that, and they are
+reported as that event. Same anchor with different relations at one time is `relation_differs`, not a
+conflict.
+
+**Facts for retrieval** (`spatial_facts`): `located_at`, `described_location`, `location_relation`,
+`event_from_location`, `event_to_location` (status `claimed`, with the verbatim text and basis), and
+`co_visible_with` (`observed`) / `same_place_as` (`inferred`), each with times and the evidence keys it rests
+on. Subjects are memory objects when resolved, else track instances.
 
 ## Deduplication (Stage 2.3)
 
@@ -250,6 +341,16 @@ ignored. Camera gaps are recorded on the session node and never mark an object a
   key `duplicates`. Three Stage 2.2 tests repeated byte-identical messages; their repeats now differ in
   one field so they still test the Stage 2.2 rules, and exact re-sends have their own tests.
 
+## Compatibility changes in Stage 2.4
+
+- New node kinds `PlaceNode` / `PlaceKey` and `SpatialRelationNode` / `SpatialRelationKey`; new edge types
+  `AT_PLACE`, `EVENT_FROM_PLACE`, `EVENT_TO_PLACE` and `INVOLVES` (structural, so `STRUCTURAL_EDGE_TYPES`
+  gained it); new constants `SPATIAL_RELATIONS`, `UNKNOWN_LOCATION`, `PLACE_EDGE_TYPES`. The edge-type test
+  in `tests/test_graph.py` now also creates these edges.
+- `add_location_claim` now enforces the contract's own Location rules: basis `unknown` needs location
+  `unknown`, relation `UNKNOWN` and no text; basis `vlm_text` needs text. Perception's validated messages
+  always satisfy them, so `build_graph` output is unchanged.
+
 ## Example: Person A handoff `run-20261205-testvideo-02`
 
 Logged run on the laptop CPU, 2026-12-06 (the handoff folder is private and not in git):
@@ -270,6 +371,23 @@ Logged run on the laptop CPU, 2026-12-06 (the handoff folder is private and not 
 This handoff exercises none of the merge or link rules, so it says nothing about identity accuracy; those
 rules are covered only by synthetic tests (`tests/test_objects.py`).
 
+Spatial layer (2.4) on the same handoff, input SHA-256 unchanged, `memory.spatial` exit code 0:
+
+| | |
+| --- | --- |
+| Location evidence | 399 sightings with location `unknown`; 6 `described` VLM claims (relation ON, no anchor) for tracks 25, 65, 115, 199 (two) and 214; 28 event locations, all `unknown` (23 `to_location`, 5 `from_location`) |
+| Places | 0: no message names an anchor, so no `PlaceNode`, `AT_PLACE` or `EVENT_*_PLACE` |
+| Relations | 15 `co_visible` pairs over 315 pair-frames (125 detector frames with 2 to 4 tracks); 0 `same_place`. Every detector message has a `frame_id`, one message per timestamp, so all frames are identified by `frame_id` |
+| Location status at session end | the 5 described tracks are `stale`: each description was captured at the same time as that track's disappearance report |
+| Issues | 0 errors, 0 warnings; 3 `relation_with_ambiguous_identity` (all involve track 25); 0 conflicts, 0 anchor changes |
+| Graph | 505 nodes (+15 `SpatialRelationNode`), 513 edges (+30 `INVOLVES`) |
+
+What this handoff supports: "which objects were in view together, when, and how often" (`co_visible`), and
+the VLM's verbatim descriptions of where five objects were. What it cannot support: any absolute place,
+`same_place`, distances, directions, movement, or which object is on / near which: those need anchor ids or
+geometry that the handoff does not contain. The rules that use them are covered only by synthetic tests
+(`tests/test_spatial.py`).
+
 ## Limitations
 
 - Batch only; no live or incremental updates, no persistence. Identities are resolved once per build.
@@ -288,4 +406,14 @@ rules are covered only by synthetic tests (`tests/test_objects.py`).
 - `object_moved` and `expected_object_missing` are stored and linked but have no state rules yet.
 - Event references other than `track:<n>` are kept on the event but not linked.
 - Unknown locations are not stored as claims (counted in `report.counts`).
+- Spatial relations are only `co_visible` (same detector frame) and `same_place` (same perception anchor).
+  There is no geometry: boxes are not turned into near / left of / on top of, and free-text descriptions are
+  never parsed. `co_visible` does not mean close together. Without a `frame_id`, objects sent in separate
+  messages for one frame are not related, and two senders reporting the same frame are not related
+  either (missed, never invented). Person A's pipeline today sends all detections from one sender
+  (`tracker`), numbered by its one frame source, so this costs nothing on current data.
+- A `same_place` claim holds until newer evidence, a disappearance or a camera gap; detections without a
+  location do not end it (they only make it `stale`), so two claims far apart in time can still be paired
+  (`closest_claims_apart` shows how far). Anchors are only as good as perception's anchor ids; none have
+  been seen on real data yet.
 - Wall-clock-only and mixed-time sessions are not built.
