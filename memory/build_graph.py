@@ -37,6 +37,15 @@ What it does
   does not claim they are one physical object. A track_id reused without either signal cannot be detected.
   * sensor_status / error: diagnostics. No nodes; listed in the report. Camera gaps come from ingestion
     and are recorded on the session only; they never change a track.
+- Deduplication (Stage 2.3): a message that repeats an earlier, fully represented one exactly (same session,
+  type and content; only msg_id and send time differ) adds no second memory record. A repeated event or VLM
+  answer is stored as its own node marked EVENT_DUPLICATE_OF / ANSWER_DUPLICATE_OF the first report, and its
+  references, state changes and objects are not applied again. A repeated detector object (same capture
+  time, frame, component, track_id and content) adds no second sighting or class vote. Messages that only
+  look similar are kept: a different report for the same frame, component and track is stored too
+  (conflicting_observation). An equal dedup_key alone is not treated as the same happening (Person A's keys
+  are "track:<n>|<type>|<location>", and track ids are reused); such events are kept and counted in
+  counts["event_dedup_key_repeated_kept"]. Identities are resolved later, in memory/objects.py.
 - Every change for one object, event reference or answer link runs in a graph transaction, so a failure
   leaves nothing half-applied. Only GraphError is caught (reported as build_failure, and counted in
   report.uncommitted); any other exception is a programming error and propagates. Field counters
@@ -50,11 +59,13 @@ What the report guarantees
   report.ok: the graph refused no change (no error-level issue). ok does NOT imply complete: an unsupported
   session or an object without a track_id loses information without any error.
 
-Not here (later stages): live / incremental updates, identity across sessions or instances, retrieval,
-answers. No database, no SQLite, no prototype modules, no torch; does no file I/O except in the CLI.
+Not here: live / incremental updates, retrieval, answers. Memory-level object identities across track
+instances are added by memory/objects.py (Stage 2.3), not by build_graph(). No database, no SQLite, no
+prototype modules, no torch; does no file I/O except in the CLI.
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections import Counter
@@ -105,6 +116,17 @@ ISSUE_CODES = MappingProxyType({
                                                "that capture time; VLM evidence never creates a track"),
     "vlm_object_ambiguous": ("warning", True, "several track instances could be meant by the VLM object"),
     "empty_vlm_answer": ("info", False, "the VLM answered with zero objects; kept as an answer node"),
+    "duplicate_observation": ("info", False, "a detector object identical to one already stored for the same "
+                                             "capture time, frame, component and track_id (only msg_id / send time "
+                                             "differ); represented by that sighting: no second sighting or vote"),
+    "conflicting_observation": ("warning", False, "another report for the same capture time, frame, component and "
+                                                  "track_id differs from this one; both are kept"),
+    "duplicate_event": ("info", False, "an event identical to an earlier one except msg_id and send time: stored "
+                                       "and marked EVENT_DUPLICATE_OF it; its references and state changes are not "
+                                       "applied again"),
+    "duplicate_vlm_answer": ("info", False, "a VLM answer identical to an earlier one except msg_id and send time: "
+                                            "stored and marked ANSWER_DUPLICATE_OF it; its objects are represented "
+                                            "by the first answer's sightings"),
     # tracks
     "track_id_reused_after_close": ("info", False, "a track_id came back after its instance was closed; a new "
                                                    "instance was started"),
@@ -427,6 +449,9 @@ class BuildReport:
             "issues": {sev: sum(1 for i in self.issues if i.severity == sev) for sev in SEVERITIES},
             "issue_codes": dict(sorted(codes.items())),
             "track_id_reuse": len(self.track_id_reuse),
+            "duplicates": {k: codes.get(c, 0) for k, c in (
+                ("observations", "duplicate_observation"), ("events", "duplicate_event"),
+                ("vlm_answers", "duplicate_vlm_answer"), ("conflicting_observations", "conflicting_observation"))},
             "graph_failures": len(self.graph_failures),
             "unsupported_fields": dict(self.unsupported_fields),
             "uninterpreted_fields": dict(self.uninterpreted_fields),
@@ -510,6 +535,19 @@ def _capture_times(m) -> dict:
     return {f: getattr(m, f) for f in CAPTURE_FIELDS if getattr(m, f) is not None}
 
 
+def _fingerprint(m) -> str:
+    """A message's content without its msg_id and send time. Equal fingerprints (same session and type) mean
+    an exact re-send of the same report."""
+    return json.dumps(m.model_dump(mode="json", by_alias=True, exclude={"msg_id", "t_sent_wall"}), sort_keys=True)
+
+
+def _object_fingerprint(m, o) -> str:
+    """One detector object with what identifies its frame report (provenance, source, frame)."""
+    return json.dumps({"object": o.model_dump(mode="json", by_alias=True), "provenance": m.provenance,
+                       "source": m.source.model_dump(mode="json"), "frame_ref": m.frame_ref.model_dump(mode="json")},
+                      sort_keys=True)
+
+
 def _object_ref(o) -> str:
     if o.track_id is not None:
         return f"track:{o.track_id}"
@@ -565,6 +603,11 @@ class _Builder:
         self.failures: dict[tuple[str, str], list[tuple[str, str]]] = {}  # request -> [(msg_id, code)]
         self.session_gaps: dict[str, list[tuple[Any, Any]]] = {}
         self.requests: dict[str, set[str]] = {}  # sid -> msg_ids of events with vlm_requested
+        # Stage 2.3 deduplication: first fully represented report of each content, and stored detector slots
+        self.first_reports: dict[tuple, tuple[str, Any]] = {}  # (sid, kind, fingerprint) -> (msg_id, node key)
+        # (sid, component, capture time, frame_id, track_id) -> [(instance, sighting, fingerprint)] stored there
+        self.slots: dict[tuple, list[tuple[TrackKey, SightingKey, str]]] = {}
+        self.dedup_keys: set[tuple[str, str]] = set()  # (sid, dedup_key) of events stored as new reports
 
     # ---- bookkeeping
     def _issue(self, code: str, acc: Optional[Accepted] = None, ref: Optional[str] = None, detail: str = "",
@@ -737,7 +780,7 @@ class _Builder:
         if o.confidence is not None and o.confidence.method is not None:
             meta["confidence_method"] = o.confidence.method
         if o.object_id is not None:
-            meta["object_id"] = o.object_id  # a candidate identity only; never used to merge tracks
+            meta["object_id"] = o.object_id  # a candidate identity only; memory/objects.py weighs it (Stage 2.3)
             fields_.append("object.object_id")
         if o.identity_confidence is not None:
             meta["identity_confidence"] = o.identity_confidence.model_dump(exclude_none=True)
@@ -787,6 +830,20 @@ class _Builder:
         for i in self._screen_objects(a):
             o = m.objects[i]
             pos = f"objects[{i}]"
+            slot = (sid, m.source.component, t, m.frame_ref.frame_id, o.track_id)
+            fp = _object_fingerprint(m, o)
+            stored = self.slots.get(slot, [])
+            same = next((x for x in stored if x[2] == fp), None)
+            if same is not None:  # an exact re-send: the sighting is already in the graph
+                code = self._issue("duplicate_observation", a, pos, f"same as {same[1]}; not stored again")
+                self.msgs[a.key].wrote = True
+                self._item("object", a, i, _object_ref(o), same[1], [code])
+                continue
+            conflict = None
+            if stored:
+                conflict = self._issue("conflicting_observation", a, pos,
+                                       f"{stored[0][1]} reported the same frame, component and track "
+                                       "differently; both are kept")
             prev = self._latest(sid, o.track_id)
             prev_closed = prev is not None and self.graph.get(prev).closed
             meta, meta_fields = self._object_meta(base, i, o)
@@ -814,7 +871,8 @@ class _Builder:
                 self._item("object", a, i, _object_ref(o), None, ["build_failure"])
                 continue
             tk, sk = out
-            codes = []
+            codes = [] if conflict is None else [conflict]
+            self.slots.setdefault(slot, []).append((tk, sk, fp))
             classes = self.det_classes.setdefault(tk, Counter())
             if classes and o.class_ not in classes:
                 # No lifecycle evidence marks a new object, so nothing is split; but nothing proves these are one
@@ -863,6 +921,40 @@ class _Builder:
         m = a.msg
         akey = VlmAnswerKey(sid, m.msg_id)
         base = self._observation_meta(m)
+        fp = (sid, "vlm_answer", _fingerprint(m))
+        if fp in self.first_reports:
+            self._duplicate_answer(a, sid, t, akey, base, *self.first_reports[fp])
+            return
+        self._vlm_answer(a, sid, t, akey, base)
+        rec = self.msgs[a.key]
+        mine = [it for it in self.objects if (it.session_id, it.msg_id) == a.key]
+        if rec.outcome == "full" and all(it.represented for it in mine) and len(mine) == len(m.objects):
+            self.first_reports.setdefault(fp, (m.msg_id, akey))
+
+    def _duplicate_answer(self, a: Accepted, sid: str, t, akey: VlmAnswerKey, base: dict, first_msg: str,
+                          first_key: VlmAnswerKey) -> None:
+        """An exact re-send of an answer already in the graph: its own answer node, marked duplicate, and its
+        objects represented by the first answer's sightings (no second sighting or location claim)."""
+        m = a.msg
+
+        def apply():
+            self.graph.add_vlm_answer(akey, t, m.request_ref, len(m.objects), meta=base)
+            self.graph.add_edge("ANSWER_DUPLICATE_OF", akey, first_key)
+
+        _, ok = self._unit(a, None, apply, "vlm_answer")
+        if not ok:
+            for i, o in enumerate(m.objects):
+                self._item("object", a, i, _object_ref(o), None, ["build_failure"])
+            return
+        self.answers.append((a, akey))
+        code = self._issue("duplicate_vlm_answer", a, detail=f"same content as {first_msg}; stored and marked "
+                                                              "ANSWER_DUPLICATE_OF it, objects not stored again")
+        for it in sorted((it for it in self.objects if (it.session_id, it.msg_id) == (sid, first_msg)),
+                         key=lambda it: it.index):
+            self._item("object", a, it.index, it.ref, it.target, [code])
+
+    def _vlm_answer(self, a: Accepted, sid: str, t, akey: VlmAnswerKey, base: dict) -> None:
+        m = a.msg
         _, ok = self._unit(a, None, lambda: self.graph.add_vlm_answer(akey, t, m.request_ref, len(m.objects),
                                                                        meta=base), "vlm_answer")
         if not ok:
@@ -950,6 +1042,49 @@ class _Builder:
     def _event(self, a: Accepted, sid: str, basis: str, t) -> None:
         m = a.msg
         ekey = EventKey(sid, m.msg_id)
+        fp = (sid, "event", _fingerprint(m))
+        if fp in self.first_reports:
+            self._duplicate_event(a, sid, ekey, *self.first_reports[fp])
+            return
+        if (sid, m.dedup_key) in self.dedup_keys:  # same key, different content: kept as its own report
+            self.counts["event_dedup_key_repeated_kept"] += 1
+        self._new_event(a, sid, basis, t, ekey)
+        if (sid, m.msg_id) in self.events:
+            self.dedup_keys.add((sid, m.dedup_key))
+        rec = self.msgs[a.key]
+        mine = [it for it in self.event_refs if (it.session_id, it.msg_id) == a.key]
+        if (rec.outcome == "full" and (sid, m.msg_id) in self.events and all(it.represented for it in mine)
+                and len(mine) == len(m.objects)):
+            self.first_reports.setdefault(fp, (m.msg_id, ekey))
+
+    def _duplicate_event(self, a: Accepted, sid: str, ekey: EventKey, first_msg: str, first_key: EventKey) -> None:
+        """An exact re-send of an event already in the graph: its own event node (a VLM answer may name its
+        msg_id), marked EVENT_DUPLICATE_OF the first report. No ABOUT edge, no status change, no close."""
+        m = a.msg
+        first = self.graph.get(first_key)
+        meta, meta_fields = self._event_meta(m)
+
+        def apply():
+            self.graph.add_event(ekey, first.event_type, first.t, priority=first.priority,
+                                 vlm_requested=first.vlm_requested, decided_at=first.decided_at,
+                                 evidence=first.evidence, meta=meta)
+            self.graph.add_edge("EVENT_DUPLICATE_OF", ekey, first_key)
+
+        _, ok = self._unit(a, None, apply, "event", meta_fields)
+        if not ok:
+            for i, ref in enumerate(m.objects):
+                self._item("event_ref", a, i, ref, None, ["build_failure"])
+            return
+        self.events[(sid, m.msg_id)] = ekey
+        code = self._issue("duplicate_event", a, detail=f"same content as {first_msg}; stored and marked "
+                                                         "EVENT_DUPLICATE_OF it, references and state changes not "
+                                                         "applied again")
+        for it in sorted((it for it in self.event_refs if (it.session_id, it.msg_id) == (sid, first_msg)),
+                         key=lambda it: it.index):
+            self._item("event_ref", a, it.index, it.ref, it.target, [code])
+
+    def _new_event(self, a: Accepted, sid: str, basis: str, t, ekey: EventKey) -> None:
+        m = a.msg
         evidence, dropped = _drop_non_finite(m.evidence, "evidence")
         for path, raw in dropped:
             self._issue("evidence_value_dropped", a, path, f"{raw} is not a finite number")

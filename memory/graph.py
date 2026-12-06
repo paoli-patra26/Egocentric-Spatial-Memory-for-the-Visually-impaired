@@ -2,17 +2,23 @@
 
 Stage 2.1 built the structures; Stage 2.2 added what the message builder (memory/build_graph.py) needs:
 VLM answer nodes, raw message metadata on evidence nodes, "seen" detector states, a new-instance call for
-reused track ids, and transactions. This module still handles no messages itself.
+reused track ids, and transactions. Stage 2.3 added memory-level objects (ObjectKey / ObjectNode, INSTANCE_OF)
+and duplicate-report edges (EVENT_DUPLICATE_OF, ANSWER_DUPLICATE_OF). This module still handles no messages
+itself; memory/objects.py decides identities.
 
 What lives here
 - Keys: SessionKey, TrackKey (session_id, track_id, instance), SightingKey, LocationClaimKey, EventKey,
-  VlmAnswerKey (session_id, msg_id). The structured fields ARE the identity; str(key) is only for display.
-- Nodes: SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode (frozen
+  VlmAnswerKey (session_id, msg_id), ObjectKey (session_id, track_id, instance of its founding track
+  instance). The structured fields ARE the identity; str(key) is only for display.
+- Nodes: SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode, ObjectNode (frozen
   dataclasses whose nested data is frozen too: dicts become read-only mappings, lists become tuples).
 - Edges: a fixed set of types, each allowed only between specific node kinds and never across sessions.
   SEEN_IN, IN_SESSION, CLAIMS_LOCATION and IN_ANSWER are structural: the graph creates them itself.
   ANSWERS goes from a VLM answer node to exactly the event its request_ref names.
   POSSIBLY_SAME_AS is undirected and stored once, in a canonical direction.
+  INSTANCE_OF (track instance -> memory object) is structural, created by add_object only.
+  EVENT_DUPLICATE_OF / ANSWER_DUPLICATE_OF mark a report whose content equals an earlier one (only the msg_id
+  and send time differ); the graph checks the content and that each duplicate points at a first report.
 - MemoryGraph: the container. All changes go through its methods. Nothing is ever removed.
   transaction() groups several changes so they apply completely or not at all.
 - GraphConfig: identity-link settings, stored for Stage 2.5 and not used yet.
@@ -63,6 +69,8 @@ from shared.schemas.messages import (
 )
 
 TRACK_STATUSES = ("visible", "not_currently_visible", "possibly_carried")
+# Stage 2.3: why the track instances of one memory object are one object
+OBJECT_BASES = ("single_instance", "perception_object_id")
 # Tie-break for status entries with the same capture time: the later item in this tuple wins, so a
 # disappearance decided for the last-seen moment outranks the sighting at that same moment.
 _STATUS_RANK = {s: i for i, s in enumerate(TRACK_STATUSES)}
@@ -262,6 +270,25 @@ class VlmAnswerKey:
         return f"ans:{self.session_id}:{self.msg_id}"
 
 
+@dataclass(frozen=True, order=True)
+class ObjectKey:
+    """A memory-level object (Stage 2.3) inside one session, named after its founding track instance (the
+    chronologically first member), so the same input always gives the same id. Not a tracker id."""
+    session_id: str
+    track_id: int
+    instance: int
+
+    def __post_init__(self):
+        TrackKey(self.session_id, self.track_id, self.instance)  # same rules as the founding instance
+
+    @property
+    def founder(self) -> TrackKey:
+        return TrackKey(self.session_id, self.track_id, self.instance)
+
+    def __str__(self):
+        return f"obj:{self.session_id}:{self.track_id}#{self.instance}"
+
+
 def _check_evidence_key(key):
     _ident("session_id", key.session_id)
     _ident("msg_id", key.msg_id)
@@ -271,8 +298,9 @@ def _check_evidence_key(key):
         raise GraphError(f"key session {key.session_id} differs from its track's session {key.track.session_id}")
 
 
-NodeKey = Union[SessionKey, TrackKey, SightingKey, LocationClaimKey, EventKey, VlmAnswerKey]
-_KIND_ORDER = {SessionKey: 0, TrackKey: 1, SightingKey: 2, LocationClaimKey: 3, EventKey: 4, VlmAnswerKey: 5}
+NodeKey = Union[SessionKey, TrackKey, SightingKey, LocationClaimKey, EventKey, VlmAnswerKey, ObjectKey]
+_KIND_ORDER = {SessionKey: 0, TrackKey: 1, SightingKey: 2, LocationClaimKey: 3, EventKey: 4, VlmAnswerKey: 5,
+               ObjectKey: 6}
 
 
 def _flat(key) -> tuple:
@@ -394,7 +422,19 @@ class VlmAnswerNode:
     provenance: str = field(default="vlm_interpreted", init=False)  # always: perception's VLM tier
 
 
-Node = Union[SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode]
+@dataclass(frozen=True)
+class ObjectNode:
+    """Stage 2.3: one memory-level object, i.e. the track instances the evidence says are one physical object
+    (each also linked by INSTANCE_OF). It holds identity only; times, status and locations stay on the
+    instances and their evidence, so nothing is copied or overwritten (see memory/objects.py for views)."""
+    key: ObjectKey
+    basis: str  # one of OBJECT_BASES
+    members: tuple[TrackKey, ...]  # chronological (by first detection); members[0] is the founder
+    object_ids: tuple[str, ...] = ()  # perception's candidate object_ids seen on the members (sorted)
+    evidence: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # why, deeply read-only
+
+
+Node = Union[SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode, ObjectNode]
 
 
 # ------------------------------------------------------------------ edges
@@ -407,9 +447,13 @@ EDGE_TYPES = MappingProxyType({
     "ABOUT": (EventKey, TrackKey),
     "ANSWERS": (VlmAnswerKey, EventKey),  # an answer -> the event its request_ref names
     "POSSIBLY_SAME_AS": (TrackKey, TrackKey),
+    "INSTANCE_OF": (TrackKey, ObjectKey),  # Stage 2.3: a track instance -> its memory object
+    "EVENT_DUPLICATE_OF": (EventKey, EventKey),  # a repeated report -> the first report of the same content
+    "ANSWER_DUPLICATE_OF": (VlmAnswerKey, VlmAnswerKey),
 })
 # created by the graph only
-STRUCTURAL_EDGE_TYPES = frozenset({"IN_SESSION", "SEEN_IN", "CLAIMS_LOCATION", "IN_ANSWER"})
+STRUCTURAL_EDGE_TYPES = frozenset({"IN_SESSION", "SEEN_IN", "CLAIMS_LOCATION", "IN_ANSWER", "INSTANCE_OF"})
+DUPLICATE_EDGE_TYPES = frozenset({"EVENT_DUPLICATE_OF", "ANSWER_DUPLICATE_OF"})
 UNDIRECTED_EDGE_TYPES = frozenset({"POSSIBLY_SAME_AS"})  # stored once, smaller key first
 
 
@@ -425,6 +469,18 @@ class Edge:
 
     def touches(self, key) -> bool:
         return self.source == key or self.target == key
+
+
+def _same_report(a, b) -> bool:
+    """Two event or answer nodes report the same content: every field equal except the key (msg_id) and the
+    send time in meta."""
+    if type(a) is not type(b):
+        return False
+    for f in fields(a):
+        if f.name not in ("key", "meta") and getattr(a, f.name) != getattr(b, f.name):
+            return False
+    return ({k: v for k, v in a.meta.items() if k != "t_sent_wall"}
+            == {k: v for k, v in b.meta.items() if k != "t_sent_wall"})
 
 
 def _plain(v):
@@ -460,6 +516,7 @@ class MemoryGraph:
         self._nodes: dict[NodeKey, Node] = {}
         self._edges: dict[tuple, Edge] = {}
         self._latest_instance: dict[tuple[str, int], int] = {}  # (session_id, track_id) -> newest instance
+        self._object_of: dict[TrackKey, ObjectKey] = {}  # Stage 2.3: track instance -> its memory object
         self._in_transaction = False
 
     @property
@@ -476,23 +533,24 @@ class MemoryGraph:
                 graph.add_sighting(...)
 
         If anything inside the block raises (GraphError or any other exception), every change made inside
-        it is undone (nodes, edges, track instance counters, session gaps, track state) and the exception
-        is re-raised. Nested transactions are refused with GraphError.
+        it is undone (nodes, edges, track instance counters, session gaps, track state, object membership)
+        and the exception is re-raised. Nested transactions are refused with GraphError.
 
-        How: the three internal tables (_nodes, _edges, _latest_instance) are copied on entry and put back
-        on failure. A shallow copy is a complete snapshot here because nothing stored in them can change
+        How: the four internal tables (_nodes, _edges, _latest_instance, _object_of) are copied on entry and
+        put back on failure. A shallow copy is a complete snapshot here because nothing stored in them can change
         in place: keys and nodes are frozen dataclasses, their nested values are tuples, scalars or
         read-only mappings over private copies, and the instance counters are ints. Every change replaces
         a table entry; none edits a stored value. Cost: one copy of the tables per transaction.
         """
         if self._in_transaction:
             raise GraphError("nested transactions are not supported")
-        saved = (dict(self._nodes), dict(self._edges), dict(self._latest_instance))
+        tables = (self._nodes, self._edges, self._latest_instance, self._object_of)
+        saved = tuple(dict(t) for t in tables)
         self._in_transaction = True
         try:
             yield self
         except BaseException:
-            for table, copy in zip((self._nodes, self._edges, self._latest_instance), saved):
+            for table, copy in zip(tables, saved):
                 table.clear()
                 table.update(copy)
             raise
@@ -751,6 +809,13 @@ class MemoryGraph:
                             confidence_kind, bbox, description, meta)
         widen = provenance == "observed" and state in SEEN_STATES
         new_track = self._widen_seen(track, t) if widen else track
+        if widen and key.track in self._object_of:  # Stage 2.3: members of one object never overlap in time
+            for other in self._nodes[self._object_of[key.track]].members:
+                o = self._nodes[other]
+                if other != key.track and not (new_track.last_seen < o.first_seen
+                                               or o.last_seen < new_track.first_seen):
+                    raise GraphError(f"detection at {t} would make {key.track} overlap {other}, another instance "
+                                     f"of the same memory object {self._object_of[key.track]}")
         # Everything is validated: commit the sighting, its edges and the track times together.
         self._nodes[key] = node
         added = []
@@ -831,10 +896,13 @@ class MemoryGraph:
 
     # ---- edges
     def add_edge(self, edge_type: str, source: NodeKey, target: NodeKey, props: Optional[Mapping] = None) -> Edge:
-        """Add an ABOUT, ANSWERS or POSSIBLY_SAME_AS edge. Structural edges are created by the graph itself.
+        """Add an ABOUT, ANSWERS, POSSIBLY_SAME_AS, EVENT_DUPLICATE_OF or ANSWER_DUPLICATE_OF edge. Structural
+        edges are created by the graph itself.
 
         ANSWERS: from a VlmAnswerNode to the event whose msg_id is that answer's request_ref (same session),
-        and only if that event requested a VLM look. One answer can therefore answer exactly one event."""
+        and only if that event requested a VLM look. One answer can therefore answer exactly one event.
+        *_DUPLICATE_OF: from a repeated report to the first report with the same content (only msg_id and send
+        time may differ). A report is marked duplicate at most once, and never of another duplicate."""
         if edge_type in STRUCTURAL_EDGE_TYPES:
             raise GraphError(f"{edge_type} edges are created by the graph itself, not through add_edge")
         return self._link(edge_type, source, target, props)
@@ -863,6 +931,16 @@ class MemoryGraph:
                                  f"it cannot answer {target}")
             if not dst_node.vlm_requested:
                 raise GraphError(f"ANSWERS target {target} did not request a VLM look (vlm_requested is False)")
+        if edge_type in DUPLICATE_EDGE_TYPES:
+            if not _same_report(src_node, dst_node):
+                raise GraphError(f"{edge_type}: {source} and {target} do not report the same content")
+            for e in self._edges.values():
+                if e.type == edge_type and e.source == source:
+                    raise GraphError(f"{source} is already marked as a duplicate of {e.target}")
+                if e.type == edge_type and e.source == target:
+                    raise GraphError(f"{target} is itself a duplicate of {e.target}; link to the first report")
+                if e.type == edge_type and e.target == source:
+                    raise GraphError(f"{source} already has duplicates; it cannot become a duplicate itself")
         if edge_type in UNDIRECTED_EDGE_TYPES and _sort_key(target) < _sort_key(source):
             source, target = target, source  # one canonical direction
         ident = (edge_type, source, target)
@@ -884,6 +962,79 @@ class MemoryGraph:
         return sorted((e for e in self._edges.values() if (edge_type is None or e.type == edge_type)
                        and e.type not in UNDIRECTED_EDGE_TYPES and e.target == key),
                       key=Edge.sort_key)
+
+    # ---- memory objects (Stage 2.3)
+    def add_object(self, members, basis: str = "single_instance", object_ids=(),
+                   evidence: Optional[Mapping] = None) -> ObjectNode:
+        """Create a memory-level object from track instances of ONE session, with an INSTANCE_OF edge from each.
+        Its key is named after the chronologically first member (earliest first_seen; never-detected
+        instances last; ties by key). All or nothing.
+
+        basis 'single_instance': exactly one member, the default identity of a track instance.
+        basis 'perception_object_id': two or more members merged because perception gave them the same
+        candidate object_id (object_ids is required). The graph checks what it can: the members exist, are
+        distinct, share one session, belong to no other object, and (when there are several) were each
+        detected, in windows that do not overlap: one physical object is never two simultaneous track
+        instances. Whether the evidence is strong enough is the caller's decision, recorded in evidence."""
+        if basis not in OBJECT_BASES:
+            raise GraphError(f"unknown object basis {basis!r}; allowed: {OBJECT_BASES}")
+        if not isinstance(members, (list, tuple)) or not members:
+            raise GraphError("members must be a non-empty list of TrackKeys")
+        members = tuple(members)
+        nodes = {k: self._require(k, TrackKey) for k in members}
+        if len(nodes) != len(members):
+            raise GraphError("a track instance is listed twice in members")
+        if len({k.session_id for k in members}) != 1:
+            raise GraphError("the members of one object must be in one session")
+        for k in members:
+            if k in self._object_of:
+                raise GraphError(f"{k} already belongs to {self._object_of[k]}")
+        if isinstance(object_ids, (str, bytes)) or not isinstance(object_ids, (list, tuple)):
+            raise GraphError("object_ids must be a list of strings")
+        ids = tuple(sorted({_ident("object_id", x) for x in object_ids}))
+        if basis == "single_instance" and len(members) != 1:
+            raise GraphError("basis 'single_instance' needs exactly one member")
+        order = sorted(members, key=lambda k: (nodes[k].first_seen is None, nodes[k].first_seen or 0, _sort_key(k)))
+        if basis == "perception_object_id":
+            if len(members) < 2:
+                raise GraphError("basis 'perception_object_id' needs two or more members")
+            if not ids:
+                raise GraphError("basis 'perception_object_id' needs the object_ids it is based on")
+            for k in order:
+                if nodes[k].first_seen is None:
+                    raise GraphError(f"{k} was never detected: its time window is unknown, so it cannot be merged")
+            for a, b in zip(order, order[1:]):
+                if not nodes[a].last_seen < nodes[b].first_seen:
+                    raise GraphError(f"{a} ({nodes[a].first_seen}..{nodes[a].last_seen}) overlaps {b} "
+                                     f"({nodes[b].first_seen}..{nodes[b].last_seen}): one object cannot be two "
+                                     "simultaneous track instances")
+        key = ObjectKey(order[0].session_id, order[0].track_id, order[0].instance)
+        if key in self._nodes:
+            raise GraphError(f"node already exists: {key}")
+        node = ObjectNode(key, basis, tuple(order), ids, _freeze(evidence or {}, "evidence"))
+        self._nodes[key] = node
+        added = []
+        try:
+            for k in order:
+                added.append(self._link("INSTANCE_OF", k, key))
+        except GraphError:
+            for e in added:
+                del self._edges[(e.type, e.source, e.target)]
+            del self._nodes[key]
+            raise
+        for k in order:
+            self._object_of[k] = key
+        return node
+
+    def object_of(self, key: TrackKey) -> Optional[ObjectNode]:
+        """The memory object a track instance belongs to, or None before identities are resolved."""
+        self._require(key, TrackKey)
+        obj = self._object_of.get(key)
+        return None if obj is None else self._nodes[obj]
+
+    def objects_in(self, session_id: str) -> list[ObjectNode]:
+        return [self._nodes[k] for k in sorted(
+            (k for k in self._nodes if isinstance(k, ObjectKey) and k.session_id == session_id), key=_sort_key)]
 
     # ---- export
     def nodes(self) -> list[Node]:
