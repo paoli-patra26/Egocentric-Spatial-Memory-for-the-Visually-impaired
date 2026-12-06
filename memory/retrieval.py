@@ -37,11 +37,13 @@ What retrieval never does
   locations (an "unknown" location stays unknown) or relationships.
 - Generate answers (Stage 4).
 
-Locations and Stage 2.4
-Location evidence is read in exactly one place, _location_evidence(), from LocationClaimNodes and from the
-from_location / to_location raw fields of events. Stage 2.4 (location and spatial reasoning) owns anchors and
-spatial relations; when it exposes them, that function is the single seam to switch over. Nothing here
-defines a spatial API of its own (see memory/RETRIEVAL.md, "Dependency on Stage 2.4").
+Locations and spatial relations (Stage 2.4)
+Location status comes from memory.spatial.location_at (unknown / latest / stale / conflicting, stale reasons,
+latest anchored and latest described claims), read in one place, _location_evidence(). Spatial relations are
+the graph's SpatialRelationNodes (built by memory.spatial.resolve_spatial): co_visible (observed: detected in
+the same detector frame; NOT proximity) and same_place (inferred: claimed at one anchor while both claims
+held). They are reported per object with their evidence, limited to evidence at or before the time asked.
+Retrieval reimplements neither; a graph without the spatial layer simply has no relations.
 
 Never imports torch, sqlite3, perception or the prototype modules; no file I/O except the command line.
 """
@@ -52,14 +54,16 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Union
 
 from memory.build_graph import BuildReport
 from memory.graph import (
-    SEEN_STATES, EventKey, EventNode, LocationClaimNode, MemoryGraph, ObjectKey, ObjectNode, SessionKey,
-    SessionNode, SightingKey, SightingNode, TrackKey, TrackNode, VlmAnswerKey, VlmAnswerNode,
+    SEEN_STATES, EventKey, EventNode, LocationClaimKey, LocationClaimNode, MemoryGraph, ObjectKey, ObjectNode,
+    PlaceKey, SessionKey, SessionNode, SightingKey, SightingNode, SpatialRelationKey, SpatialRelationNode, TrackKey,
+    TrackNode, VlmAnswerKey, VlmAnswerNode, detector_frame,
 )
 from memory.objects import ObjectResult, object_history, object_state
+from memory.spatial import SpatialResult, location_at
 
 INTENTS = (
     "where_is",             # an object's state and location as of a time (default: the session end)
@@ -105,8 +109,16 @@ FLAG_CODES = MappingProxyType({
     "attribute_not_matched": "a descriptive word matched no evidence and was ignored",
     "location_unknown": "no location claim for this object at or before the time asked",
     "location_vlm_text_only": "the location is VLM free text without a location anchor id (uncalibrated)",
-    "location_claim_stale": "the latest location claim is older than the object's last detection",
-    "conflicting_location_claims": "location claims name different known location anchors",
+    "location_claim_stale": "newer evidence since the latest location claim (detections without a location, a "
+                            "reported disappearance or a camera gap: Stage 2.4 'stale'); it may no longer hold",
+    "conflicting_location_claims": "location claims name different known location anchors (at one time or over "
+                                   "time); a different anchor later is not movement",
+    "location_conflict": "the latest claims, made at one capture time, name different anchors (Stage 2.4 "
+                         "'conflicting'); no location is chosen",
+    "co_visible_not_proximity": "co_visible means detected in the same detector frame; it says nothing about "
+                                "distance, proximity or direction",
+    "same_place_inferred": "same_place is inferred by memory from two claims at one anchor while both held; not "
+                           "directly observed",
     "reported_disappeared": "perception reported the object left the view; this is not proof of removal",
     "possibly_carried": "perception reported the object was carried out of view; not proof of removal",
     "unobserved": "not shown by later detector frames, but not reported gone",
@@ -270,6 +282,35 @@ class LocationEvidence:
     stale: bool  # the object was detected after this claim
     claims: tuple[EvidenceRef, ...]  # every claim at or before `at`, oldest first
     event_locations: tuple[EvidenceRef, ...]  # events with a from/to_location other than unknown
+    # Stage 2.4 (memory.spatial.location_at)
+    spatial_status: Optional[str] = None  # unknown / latest / stale / conflicting
+    stale_reasons: tuple[str, ...] = ()
+    anchors: tuple[str, ...] = ()  # distinct anchors among the latest claims (two or more: conflicting)
+    source: Optional[str] = None  # sighting / event_from / event_to: what the latest claim comes from
+    latest_anchored: Optional[EvidenceRef] = None  # absolute: latest anchored claim at or before `at`
+    latest_described: Optional[EvidenceRef] = None  # relative: latest free-text / relation-only claim
+
+
+@dataclass(frozen=True)
+class RelationRef:
+    """A Stage 2.4 spatial relation of an object, limited to its evidence at or before `at`."""
+    relation: str  # co_visible / same_place
+    status: str  # observed (co_visible) / inferred (same_place)
+    node: str  # the SpatialRelationNode key
+    session_id: str
+    time_basis: str
+    instance: str  # this object's track instance in the relation
+    other_instance: str
+    other_object: Optional[str]  # the other instance's memory object
+    other_label: Optional[str]
+    place: Optional[str]  # same_place: the anchor id
+    first_t: Any  # earliest evidence at or before `at`
+    last_t: Any  # latest evidence at or before `at`
+    support: int  # co_visible: shared frames; same_place: claims (at or before `at`)
+    support_total: int  # the same over all the relation's evidence
+    evidence: tuple[EvidenceRef, ...]  # co_visible: both sightings of the first and last shared frame;
+    #                                    same_place: every claim at or before `at`
+    detail: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # Stage 2.4 caveats
 
 
 @dataclass(frozen=True)
@@ -300,6 +341,7 @@ class ObjectMatch:
     evidence: tuple[EvidenceRef, ...]  # the key evidence, oldest first
     history: tuple[EvidenceRef, ...]  # full history (object_history intent only)
     flags: tuple[Flag, ...]
+    relations: tuple[RelationRef, ...] = ()  # Stage 2.4 spatial relations (empty without the spatial layer)
 
 
 @dataclass(frozen=True)
@@ -364,7 +406,7 @@ class RetrievalResult:
         """Every cited evidence item once, in (session, capture time, kind, msg_id) order."""
         seen, out = set(), []
         items = [r for o in self.objects for r in o.evidence + o.history + o.location.claims
-                 + o.location.event_locations]
+                 + o.location.event_locations + tuple(x for rel in o.relations for x in rel.evidence)]
         items += [r for e in self.events for r in (e.event,) + e.vlm_answers]
         items += [h.claim for h in self.locations]
         for r in items:
@@ -407,7 +449,8 @@ def _ev_order(r: EvidenceRef):
 
 
 def _plain(v):
-    if isinstance(v, (SessionKey, TrackKey, ObjectKey, EventKey, VlmAnswerKey, SightingKey)):
+    if isinstance(v, (SessionKey, TrackKey, ObjectKey, EventKey, VlmAnswerKey, SightingKey, LocationClaimKey,
+                      PlaceKey, SpatialRelationKey)):
         return str(v)
     if hasattr(v, "__dataclass_fields__"):
         return {f.name: _plain(getattr(v, f.name)) for f in fields(v)}
@@ -598,6 +641,7 @@ class _Index:
         self.answer_sightings: dict[VlmAnswerKey, list[SightingKey]] = defaultdict(list)
         self.duplicate_of: dict[Any, Any] = {}
         self.same_as: dict[ObjectKey, set[ObjectKey]] = defaultdict(set)
+        self.relations: dict[TrackKey, list[SpatialRelationNode]] = defaultdict(list)  # Stage 2.4
         self.edges: list[tuple[str, str, str]] = []
         times: dict[str, list] = defaultdict(list)
         same = []
@@ -621,6 +665,9 @@ class _Index:
                 times[k.session_id].append(n.t)
             elif isinstance(n, ObjectNode):
                 self.objects[k] = n
+            elif isinstance(n, SpatialRelationNode):
+                self.relations[k.a].append(n)
+                self.relations[k.b].append(n)
         for e in graph.edges():
             self.edges.append((e.type, str(e.source), str(e.target)))
             if e.type == "INSTANCE_OF":
@@ -651,6 +698,9 @@ class _Index:
 
     def basis(self, sid: str) -> str:
         return self.sessions[sid].time_basis
+
+    def claim_node(self, key: LocationClaimKey) -> LocationClaimNode:
+        return self.graph.get(key)
 
     def detections(self, okey: ObjectKey, at=None) -> list[SightingNode]:
         return sorted((s for m in self.objects[okey].members for s in self.sightings[m]
@@ -723,8 +773,8 @@ def _history_ref(ix: _Index, sid: str, h) -> EvidenceRef:
 
 # ------------------------------------------------------------------ locations (Stage 2.4 seam)
 def _location_evidence(ix: _Index, okey: ObjectKey, at, last_seen) -> tuple[LocationEvidence, list[Flag]]:
-    """The single place retrieval reads locations. Today: LocationClaimNodes of the object's members and the
-    raw from/to_location of events about it. Stage 2.4 anchors and relations replace this function's body."""
+    """The single place retrieval reads locations: memory.spatial.location_at (Stage 2.4) for the status, plus
+    every claim and event location at or before `at` as cited evidence. last_seen is kept for the signature."""
     obj = ix.objects[okey]
     claims = sorted((c for m in obj.members for c in ix.claims[m] if at is None or c.t <= at),
                     key=lambda c: (c.t, str(c.key)))
@@ -738,26 +788,77 @@ def _location_evidence(ix: _Index, okey: ObjectKey, at, last_seen) -> tuple[Loca
             if any(isinstance(ev.meta.get(n), Mapping) and ev.meta[n].get("basis", "unknown") != "unknown"
                    for n in ("from_location", "to_location")):
                 ev_locs.append(_event_ref(ix, ev))
+    ev_locs = tuple(sorted(ev_locs, key=_ev_order))
+    by_node = {r.node: r for r in refs + ev_locs}
+    st = location_at(ix.graph, okey, at)
     flags = []
-    if not claims:
+    if st.status == "unknown":
         flags.append(Flag("location_unknown", str(okey), "no location claim at or before the time asked"))
-        return LocationEvidence("unknown", None, None, None, None, None, None, False, refs,
-                                tuple(sorted(ev_locs, key=_ev_order))), flags
-    c = claims[-1]
-    status = "known_anchor" if c.location_id != "unknown" else ("vlm_text_only" if c.text else "unknown")
-    if status == "vlm_text_only":
+        return LocationEvidence("unknown", None, None, None, None, None, None, False, refs, ev_locs,
+                                spatial_status="unknown"), flags
+    group = list(st.claims)
+    primary = next((r for r in group if r.kind == "anchored" and r.source != "event_from"), None) \
+        or next((r for r in group if r.kind == "anchored"), None) or group[0]
+    if st.status == "conflicting":
+        status, location_id = "conflicting", None
+        flags.append(Flag("location_conflict", str(okey), f"claims at {primary.t} name anchors {list(st.anchors)}"))
+    elif primary.kind == "anchored":
+        status, location_id = "known_anchor", primary.location_id
+    elif primary.kind == "described":
+        status, location_id = "vlm_text_only", primary.location_id
         flags.append(Flag("location_vlm_text_only", str(okey),
-                          f"latest claim is VLM text {c.text!r} with location_id 'unknown'"))
-    stale = last_seen is not None and c.t < last_seen
+                          f"latest claim is free text {primary.text!r} with location_id 'unknown'"))
+    else:
+        status, location_id = "relation_only", primary.location_id
+    stale = st.status == "stale"
     if stale:
-        flags.append(Flag("location_claim_stale", str(okey),
-                          f"latest claim at {c.t}; the object was detected later, at {last_seen}"))
+        flags.append(Flag("location_claim_stale", str(okey), "; ".join(st.stale_reasons)))
     anchors = sorted({x.location_id for x in claims if x.location_id != "unknown"})
     if len(anchors) > 1:
         flags.append(Flag("conflicting_location_claims", str(okey), f"claims name anchors {anchors}"))
-    age = None if at is None else at - c.t
-    return LocationEvidence(status, c.location_id, c.relation, c.basis, c.text, c.t, age, stale, refs,
-                            tuple(sorted(ev_locs, key=_ev_order))), flags
+    la = by_node.get(st.latest_anchored.evidence) if st.latest_anchored else None
+    ld = by_node.get(st.latest_described.evidence) if st.latest_described else None
+    return LocationEvidence(status, location_id, primary.relation, primary.basis, primary.text, primary.t, st.age,
+                            stale, refs, ev_locs, st.status, tuple(st.stale_reasons), tuple(st.anchors),
+                            primary.source, la, ld), flags
+
+
+def _relation_evidence(ix: _Index, okey: ObjectKey, at) -> list[RelationRef]:
+    """The object's Stage 2.4 spatial relations, each limited to its evidence at or before `at`."""
+    out = []
+    members = set(ix.objects[okey].members)
+    for m in sorted(members):
+        for rel in sorted(ix.relations[m], key=lambda r: str(r.key)):
+            k = rel.key
+            other = k.b if k.a == m else k.a
+            if other in members:
+                continue
+            if k.relation == "co_visible":
+                nodes = [ix.sighting[x] for x in rel.evidence]
+                frames: dict = defaultdict(list)
+                for n in nodes:
+                    if at is None or n.t <= at:
+                        frames[detector_frame(n)].append(n)
+                if not frames:
+                    continue
+                order = sorted(frames)
+                picked = frames[order[0]] + (frames[order[-1]] if len(order) > 1 else [])
+                ev = tuple(_sighting_ref(ix, n) for n in sorted(picked, key=lambda n: (n.t, str(n.key))))
+                times = [f[0] for f in order]
+                support = len(order)
+            else:
+                cl = [c for c in (ix.claim_node(x) for x in rel.evidence) if at is None or c.t <= at]
+                if {c.key.track for c in cl} != {k.a, k.b}:
+                    continue  # one side's claim is later than `at`: the inference did not hold yet
+                ev = tuple(_claim_ref(ix, c) for c in sorted(cl, key=lambda c: (c.t, str(c.key))))
+                times = sorted(c.t for c in cl)
+                support = len(cl)
+            other_obj = ix.object_of.get(other)
+            out.append(RelationRef(k.relation, rel.status, str(k), k.session_id, ix.basis(k.session_id), str(m),
+                                   str(other), None if other_obj is None else str(other_obj),
+                                   ix.tracks[other].label, k.place or None, times[0], times[-1], support,
+                                   rel.support, ev, _ro(rel.detail)))
+    return sorted(out, key=lambda r: (r.relation, r.first_t, r.other_instance))
 
 
 # ------------------------------------------------------------------ the retriever
@@ -779,9 +880,10 @@ class Retriever:
         self.build = build
 
     @classmethod
-    def from_memory(cls, result: ObjectResult) -> "Retriever":
-        if not isinstance(result, ObjectResult):
-            raise RetrievalError(f"from_memory needs an ObjectResult, got {type(result).__name__}")
+    def from_memory(cls, result: Union[ObjectResult, SpatialResult]) -> "Retriever":
+        """From build_memory() (Stage 2.3) or build_spatial_memory() (Stage 2.4, adds spatial relations)."""
+        if not isinstance(result, (ObjectResult, SpatialResult)):
+            raise RetrievalError(f"from_memory needs an ObjectResult or SpatialResult, got {type(result).__name__}")
         return cls(result.graph, result.build)
 
     # ---- entry points
@@ -1091,6 +1193,19 @@ class _Run:
         for r in refs:
             if r.kind == "vlm_sighting":
                 self.nodes.add(str(VlmAnswerKey(sid, r.msg_id)))
+        rels = _relation_evidence(ix, okey, at)
+        if any(r.relation == "co_visible" for r in rels):
+            flags.append(Flag("co_visible_not_proximity", str(okey), FLAG_CODES["co_visible_not_proximity"]))
+        if any(r.relation == "same_place" for r in rels):
+            flags.append(Flag("same_place_inferred", str(okey), FLAG_CODES["same_place_inferred"]))
+        for r in rels:
+            self.nodes.update({r.node, r.instance, r.other_instance} | ({r.other_object} if r.other_object else set())
+                              | {x.node for x in r.evidence if x.node})
+            if r.place and PlaceKey(sid, r.place) in ix.graph:
+                self.nodes.add(str(PlaceKey(sid, r.place)))
+        for c in loc.claims:  # the anchor node exists only when the spatial layer was resolved
+            if c.detail.get("location_id", "unknown") != "unknown" and PlaceKey(sid, c.detail["location_id"]) in ix.graph:
+                self.nodes.add(str(PlaceKey(sid, c.detail["location_id"])))
         first = min((s.t for s in ix.detections(okey)), default=None)
         return ObjectMatch(
             str(okey), sid, ix.basis(sid), label, tuple(reported), tuple(vlm_classes),
@@ -1098,7 +1213,7 @@ class _Run:
             tuple(match), rank, first, last_seen, at, presence, st.since_last_seen if st else None,
             bool(st and st.in_camera_gap), bool(st and st.camera_gap_since_last_seen),
             _ro(st.disappearance) if st and st.disappearance else None, loc, amb, same, tuple(refs), history,
-            tuple(flags))
+            tuple(flags), tuple(rels))
 
     def _object_intent(self, sids, with_history=False) -> str:
         q = self.q

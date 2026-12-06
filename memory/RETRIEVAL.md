@@ -99,14 +99,41 @@ Every statement in a result carries its evidence as `EvidenceRef`:
 - `first_seen`, `last_seen`, `at`, `presence` (Stage 2.3 `PRESENCES`) and `since_last_seen`;
 - camera-gap booleans, `disappearance`, `location` (`LocationEvidence`), `identity_ambiguous` and
   `possibly_same_as`;
-- key `evidence`, `history` and `flags`.
+- key `evidence`, `history` and `flags`;
+- `relations` (`RelationRef`): the Stage 2.4 spatial relations of the object (empty when the graph was built
+  without the spatial layer).
 
-`LocationEvidence` contains:
-- `status`: `known_anchor` (a `location_id` was given), `vlm_text_only` (free text with `location_id: unknown`)
-  or `unknown` (no claim);
-- the latest claim's fields, its `age` and `stale` (the object was detected after the claim);
-- every claim up to `at`;
-- events whose `from_location` / `to_location` has a basis other than `unknown`.
+`LocationEvidence` comes from Stage 2.4 `memory.spatial.location_at` and contains:
+- `status`:
+  - `known_anchor`: a `location_id` was given;
+  - `vlm_text_only`: free text with `location_id: unknown`;
+  - `relation_only`: a relation with no anchor and no text;
+  - `conflicting`: the latest claims at one capture time name different anchors, and no location is chosen;
+  - `unknown`: no claim.
+- `spatial_status`: the Stage 2.4 status, one of `unknown`, `latest`, `stale` or `conflicting`.
+- `stale` (true when `spatial_status` is `stale`) and `stale_reasons`. A claim is stale after:
+  - later detections without a location;
+  - a reported disappearance;
+  - a camera gap.
+- `anchors`, and `source`: `sighting`, `event_from` or `event_to`.
+- `latest_anchored` and `latest_described`, kept apart as cited claims. An anchored claim is absolute; a
+  described one is relative free text.
+- The latest claim's fields and its `age`.
+- Every claim up to `at`.
+- Events whose `from_location` / `to_location` has a basis other than `unknown`.
+
+`RelationRef` is one Stage 2.4 `SpatialRelationNode`, limited to its evidence at or before `at`. It holds:
+- `relation`: `co_visible` (status `observed`) or `same_place` (status `inferred`).
+- The other instance, its object and its label.
+- `place` (for `same_place`).
+- `first_t` / `last_t`, and `support` (frames or claims up to `at`) next to `support_total`.
+- `evidence`:
+  - `co_visible`: both sightings of the first and of the last shared frame;
+  - `same_place`: every claim.
+- The Stage 2.4 `detail` caveats.
+
+**`co_visible` means detected in the same frame. It is never proximity.** A `same_place` that needs a claim made
+after `at` is left out, because it did not hold yet.
 
 ## Status and flags: rules for Stage 4
 
@@ -125,8 +152,13 @@ Every statement in a result carries its evidence as `EvidenceRef`:
 - `reported_disappeared`, `possibly_carried`: perception decided the object left the view. That is not removal.
 - `unobserved`: not seen in later frames, but not reported gone.
 - `location_vlm_text_only`: the location is VLM free text. The VLM does not calibrate it.
-- `location_claim_stale`: the claim is older than the last detection.
-- `conflicting_location_claims`: the claims name different anchors.
+- `location_claim_stale`: newer evidence since the claim (detections without a location, a reported
+  disappearance or a camera gap), so it may no longer hold.
+- `location_conflict`: the latest claims, made at one time, name different anchors. No location is chosen.
+- `conflicting_location_claims`: claims name different anchors at some point, possibly over time. A later,
+  different anchor is not movement.
+- `co_visible_not_proximity`: seen in the same frame, not near each other.
+- `same_place_inferred`: inferred by memory from two claims at one anchor while both held, not observed.
 - `camera_gap_since_last_seen`, `in_camera_gap`: during a gap nothing was observed. A gap never means moved or
   gone.
 - `no_movement_evidence`, `location_claims_differ`: only an `object_moved` event is movement evidence.
@@ -159,23 +191,27 @@ Every statement in a result carries its evidence as `EvidenceRef`:
   < `vlm_class`), then the latest detection. Several candidates tied for best give `ambiguous`. Ranking is
   ordering only; there are no scores.
 
-## Dependency on Stage 2.4 (location and spatial reasoning)
+## Stage 2.4 integration (location and spatial reasoning)
 
-Stage 2.4 is owned by the Person B lead. Retrieval does not implement it and defines no spatial API.
+Stage 2.4 is owned by the Person B lead. Retrieval reuses it and reimplements none of it.
 
-- Today the only location evidence is the graph's `LocationClaimNode`s (relation, basis, `location_id`, text),
-  plus the raw `from_location` / `to_location` that events keep in `meta` (`build_graph` stores them but does
-  not interpret them).
-- In Person A's handoff every claim is VLM text with `location_id: unknown`, so `where_is` returns
-  `vlm_text_only` locations and `objects_at_location` matches place words in claim text.
-- All location reading goes through one function, `_location_evidence()`, and `_objects_at_location()` matches
-  claims. When Stage 2.4 adds anchors (for example a resolved `location_id` or anchor node), spatial relations
-  between objects or anchors, or place synonyms, those two functions are the only places to change. Result
-  types already carry `location_id`, `relation` and `known_anchor`.
-- What retrieval needs from Stage 2.4, to agree on before integration:
-  1. a read-only way to get an object's location(s) at a capture time, with the evidence msg_ids;
-  2. how anchors and place names map to each other (so "the desk" finds `loc_desk_1`);
-  3. whether object-to-object relations ("next to the laptop") become graph edges.
+- **Location status:** `_location_evidence()` calls `memory.spatial.location_at(graph, object, at)`. It keeps
+  that function's status, stale reasons, conflicts and the split between latest anchored and latest described
+  claims, and adds cited `EvidenceRef`s for every claim.
+- **Relations:** `_relation_evidence()` reads the graph's `SpatialRelationNode`s (built by
+  `memory.spatial.resolve_spatial`) for the object's track instances. It limits their evidence to `at` and cites
+  it.
+- **Places:** a `PlaceNode` appears in `subgraph_nodes` when a cited claim names an anchor and the spatial layer
+  exists.
+- **Building:** `Retriever.from_memory` accepts `build_spatial_memory(...)` (relations included) as well as
+  `build_memory(...)` (no relations, same location statuses).
+- **Real handoff:**
+  - There are no anchors, so `same_place` and absolute places never occur.
+  - The 15 `co_visible` relations are reported with their caveat.
+  - Locations are `vlm_text_only`, and "stale" after a reported disappearance.
+- **Still text-based:** `objects_at_location` matches place words in claim text and anchor ids. There is no
+  place-name ↔ anchor mapping yet (for example "the desk" finding `loc_desk_1`); Stage 2.4 does not define
+  one either.
 
 ## Performance
 
@@ -201,7 +237,9 @@ That is fine for batch use. Stage 5 (live) may need a cached, incrementally upda
   and has no fuzzy or stem matching ("shelf" does not match "shelving").
 - Attribute matching uses VLM free text only (colours or materials named by the VLM), as whole words. It is
   uncalibrated and flagged.
-- `objects_at_location` matches place words in claim text, not a spatial model (see Stage 2.4).
+- `objects_at_location` matches place words in claim text and anchor ids. There is no place-name ↔ anchor
+  mapping (Stage 2.4 does not define one).
+- No geometry: neither Stage 2.4 nor retrieval derives distance, direction or "next to" from boxes.
 - `expected_object_missing` and `object_moved` are retrieved as events. Person A does not emit them yet.
 - No cross-session identity and no wall-clock questions ("this morning"): sessions keep independent clocks.
 - `visible_at` inherits Stage 2.3's meaning of `visible`: detected in the latest frame that reported anything.

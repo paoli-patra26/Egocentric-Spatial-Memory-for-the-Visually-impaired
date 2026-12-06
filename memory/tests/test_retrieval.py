@@ -25,6 +25,7 @@ from memory.build_graph import build_graph  # noqa: E402
 from memory.graph import MemoryGraph  # noqa: E402
 from memory.ingest import ingest_file, ingest_lines  # noqa: E402
 from memory.objects import build_memory  # noqa: E402
+from memory.spatial import build_spatial_memory  # noqa: E402
 from memory.retrieval import (  # noqa: E402
     EVIDENCE_PROVENANCES, FLAG_CODES, INTENTS, STATUSES, RetrievalError, RetrievalQuery, Retriever, main,
     parse_question,
@@ -577,6 +578,116 @@ class ApiTests(Base):
                 self.assertEqual(main([str(p)]), 2)
 
 
+# ------------------------------------------------------------------ Stage 2.4 integration
+def spatial_retriever(*msgs):
+    res = ingest_lines(json.dumps(m) for m in msgs)
+    assert not res.rejected, res.rejected
+    sp = build_spatial_memory(res)
+    assert sp.report.applied, sp.report.issues
+    return Retriever.from_memory(sp)
+
+
+class SpatialIntegrationTests(Base):
+    def check(self, res):
+        super().check(res)
+        r = self.r if hasattr(self, "r") else None
+        if r is not None:  # every subgraph node really exists in the graph
+            names = {str(n.key) for n in r.graph.nodes()}
+            self.assertTrue(set(res.subgraph_nodes) <= names, set(res.subgraph_nodes) - names)
+        for o in res.objects:
+            for rel in o.relations:
+                self.assertLessEqual(rel.last_t, o.at)
+                self.assertTrue(rel.evidence)
+                for x in rel.evidence:
+                    self.assertLessEqual(x.t, o.at)
+        return res
+
+    def test_co_visible_relation_with_evidence_and_caveat(self):
+        self.r = spatial_retriever(obs(1, 1.0, det(1, "laptop"), det(2, "cup")),
+                                   obs(2, 2.0, det(1, "laptop"), det(2, "cup")),
+                                   obs(3, 3.0, det(1, "laptop"), det(2, "cup")))
+        res = self.check(self.r.ask("where is the laptop?"))
+        rel = res.objects[0].relations
+        self.assertEqual([(x.relation, x.status, x.other_object, x.other_label, x.support, x.first_t, x.last_t)
+                          for x in rel], [("co_visible", "observed", k(2), "cup", 3, 1.0, 3.0)])
+        self.assertEqual([(x.msg_id, x.t) for x in rel[0].evidence],
+                         [("obs-000001", 1.0), ("obs-000001", 1.0), ("obs-000003", 3.0), ("obs-000003", 3.0)])
+        self.assertIn("co_visible_not_proximity", res.flag_codes())
+        self.assertIn(rel[0].node, res.subgraph_nodes)
+        # limited to evidence at or before the time asked
+        res = self.check(self.r.retrieve(RetrievalQuery("where_is", classes=("laptop",), at=2.0)))
+        x = res.objects[0].relations[0]
+        self.assertEqual((x.support, x.support_total, x.last_t), (2, 3, 2.0))
+        res = self.check(self.r.retrieve(RetrievalQuery("where_is", classes=("laptop",), at=1.0)))
+        self.assertEqual(res.objects[0].relations[0].support, 1)
+
+    def test_same_place_inferred(self):
+        self.r = spatial_retriever(obs(1, 1.0, det(1, "cup", location=anchor("loc_table_1")),
+                                       det(2, "book", location=anchor("loc_table_1"))))
+        res = self.check(self.r.ask("where is my cup?"))
+        o = res.objects[0]
+        self.assertEqual((o.location.status, o.location.location_id, o.location.spatial_status),
+                         ("known_anchor", "loc_table_1", "latest"))
+        same = [x for x in o.relations if x.relation == "same_place"]
+        self.assertEqual([(x.status, x.place, x.other_object, x.support) for x in same],
+                         [("inferred", "loc_table_1", k(2), 2)])
+        self.assertEqual(sorted(x.kind for x in same[0].evidence), ["location_claim", "location_claim"])
+        self.assertIn("same_place_inferred", res.flag_codes())
+        self.assertIn(f"plc:{SID}:loc_table_1", res.subgraph_nodes)
+        self.assertIsNotNone(o.location.latest_anchored)
+        self.assertEqual(o.location.latest_anchored.msg_id, "obs-000001")
+
+    def test_same_place_needs_both_claims_by_the_time_asked(self):
+        self.r = spatial_retriever(obs(1, 1.0, det(1, "cup", location=anchor("loc_table_1"))),
+                                   obs(2, 3.0, det(2, "book", location=anchor("loc_table_1"))))
+        res = self.check(self.r.retrieve(RetrievalQuery("where_is", classes=("cup",))))
+        self.assertEqual([(x.relation, x.first_t, x.last_t) for x in res.objects[0].relations],
+                         [("same_place", 1.0, 3.0)])
+        res = self.check(self.r.retrieve(RetrievalQuery("where_is", classes=("cup",), at=2.0)))
+        self.assertEqual(res.objects[0].relations, ())  # the book's claim did not exist yet
+
+    def test_stale_location_after_reported_disappearance(self):
+        self.r = spatial_retriever(obs(1, 1.0, det(1, "cup", location=anchor("loc_table_1"))),
+                                   gone(1, 1.0, 1, decided=4.0), obs(2, 6.0, det(2, "book")))
+        res = self.check(self.r.ask("where is my cup?"))
+        loc = res.objects[0].location
+        self.assertEqual((loc.spatial_status, loc.stale, loc.location_id), ("stale", True, "loc_table_1"))
+        self.assertTrue(any("reported disappeared" in r for r in loc.stale_reasons))
+        self.assertIn("location_claim_stale", res.flag_codes())
+
+    def test_conflicting_claims_at_one_time_choose_no_location(self):
+        self.r = spatial_retriever(obs(1, 1.0, det(1, "cup", location=anchor("loc_table_1"))), scene(1, 1.0),
+                                   vlm(2, 1.0, "ev-000001", vobj(1, "cup", location=anchor("loc_shelf_1", "on the shelf"))))
+        res = self.check(self.r.ask("where is my cup?"))
+        loc = res.objects[0].location
+        self.assertEqual((loc.status, loc.location_id, loc.anchors), ("conflicting", None,
+                                                                      ("loc_shelf_1", "loc_table_1")))
+        self.assertIn("location_conflict", res.flag_codes())
+        self.assertFalse([x for x in res.objects[0].relations if x.relation == "same_place"])
+
+    def test_relation_only_location(self):
+        loc = {"location_id": "unknown", "relation": "NEAR", "basis": "detector_geometry"}
+        self.r = spatial_retriever(obs(1, 1.0, det(1, "cup", location=loc)))
+        res = self.check(self.r.ask("where is my cup?"))
+        self.assertEqual((res.objects[0].location.status, res.objects[0].location.relation), ("relation_only", "NEAR"))
+
+    def test_without_spatial_layer_no_relations_and_no_missing_nodes(self):
+        self.r = retriever(obs(1, 1.0, det(1, "cup", location=anchor("loc_table_1")), det(2, "book")))
+        res = self.check(self.r.ask("where is my cup?"))
+        self.assertEqual(res.objects[0].relations, ())
+        self.assertEqual(res.objects[0].location.status, "known_anchor")
+        self.assertFalse(any(n.startswith("plc:") for n in res.subgraph_nodes))
+
+    def test_from_memory_accepts_spatial_result_and_stays_read_only(self):
+        res = ingest_lines(json.dumps(m) for m in scene_msgs())
+        sp = build_spatial_memory(res)
+        before = sp.graph.to_dict()
+        r = Retriever.from_memory(sp)
+        for q in ("where is the book", "what is on the table", "what was visible at 2 seconds"):
+            r.ask(q)
+        self.assertEqual(sp.graph.to_dict(), before)
+
+
 # ------------------------------------------------------------------ real handoff (read only)
 HANDOFFS = [ROOT / "handoff-person-b-20261206" / "messages.jsonl",
             ROOT / "runs" / "handoff-person-b-20261206" / "messages.jsonl"]
@@ -611,6 +722,22 @@ class RealHandoffTests(Base):
         res = self.check(r.ask("where is the notebook?"))
         self.assertIn("identity_ambiguous", res.flag_codes())  # track 25: notebook, then book
         self.assertEqual(B._sha256(HANDOFF), B.HANDOFF_SHA256)  # read only
+
+    def test_real_handoff_with_spatial_layer(self):
+        self.assertEqual(B._sha256(HANDOFF), B.HANDOFF_SHA256)
+        r = Retriever.from_memory(build_spatial_memory(ingest_file(HANDOFF)))
+        res = self.check(r.ask("where is the purple book?"))
+        best = [o for o in res.objects if o.rank == 0][0]
+        self.assertEqual((best.object_key, best.location.status, best.location.spatial_status),
+                         (k(199), "vlm_text_only", "stale"))
+        self.assertEqual(best.location.stale_reasons, ("reported disappeared by ev-000029 at 24.7181",))
+        self.assertEqual([(x.relation, x.other_object, x.support) for x in best.relations],
+                         [("co_visible", k(200), 13), ("co_visible", k(168), 7)])
+        self.assertIn("co_visible_not_proximity", res.flag_codes())
+        self.assertNotIn("same_place_inferred", res.flag_codes())  # no anchors in this handoff
+        res = self.check(r.ask("where is my laptop?"))
+        self.assertEqual((res.objects[0].location.spatial_status, res.objects[0].relations), ("unknown", ()))
+        self.assertEqual(B._sha256(HANDOFF), B.HANDOFF_SHA256)
 
 
 if __name__ == "__main__":
