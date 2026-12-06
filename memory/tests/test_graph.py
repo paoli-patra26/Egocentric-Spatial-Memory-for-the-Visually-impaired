@@ -1,4 +1,4 @@
-"""Stage 2.1 tests: in-memory graph data structures only (no message handling, no database).
+"""Graph tests (Stage 2.1 structures plus the Stage 2.2 additions): no message handling, no database.
 
 Run from the repository root:
     .venv\\Scripts\\python.exe -m unittest discover -s memory/tests -v
@@ -17,8 +17,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from memory.graph import (  # noqa: E402
-    EDGE_TYPES, STRUCTURAL_EDGE_TYPES, EventKey, GraphConfig, GraphError, LocationClaimKey, MemoryGraph,
-    SessionKey, SightingKey, TrackKey,
+    EDGE_TYPES, SEEN_STATES, STRUCTURAL_EDGE_TYPES, EventKey, GraphConfig, GraphError, LocationClaimKey,
+    MemoryGraph, SessionKey, SightingKey, TrackKey, VlmAnswerKey,
 )
 
 S1 = "run-20261205-testvideo-02"
@@ -34,7 +34,16 @@ def det_sighting(g, msg_id, track_key, t, cls="bottle"):
                           bbox=[0.4, 0.5, 0.5, 0.7])
 
 
+def vlm_answer(g, msg_id, session_id, t, request_ref="ev-000001", count=1):
+    """The answer node of a VLM message (created once per msg_id)."""
+    key = VlmAnswerKey(session_id, msg_id)
+    if key not in g:
+        g.add_vlm_answer(key, t, request_ref, count)
+    return key
+
+
 def vlm_sighting(g, msg_id, track_key, t, cls="bottle"):
+    vlm_answer(g, msg_id, track_key.session_id, t)
     return g.add_sighting(SightingKey(track_key.session_id, msg_id, track_key), t, "vlm_interpreted", cls,
                           "visible", "vlm", description="black water bottle")
 
@@ -572,14 +581,15 @@ class EdgeTests(unittest.TestCase):
         seen(self.g, "obs-000002", self.b, 1.0)
         seen(self.g, "obs-000001", self.a, 1.0)
         self.sig = SightingKey(S1, "obs-000001", self.a)
-        self.vlm = vlm_sighting(self.g, "obs-000009", self.a, 1.0).key
+        self.vlm = vlm_sighting(self.g, "obs-000009", self.a, 1.0).key  # its answer names ev-000001
+        self.ans = VlmAnswerKey(S1, "obs-000009")
         self.ev = self.g.add_event(EventKey(S1, "ev-000001"), "object_disappeared", 1.0, vlm_requested=True).key
         self.loc = self.g.add_location_claim(LocationClaimKey(S1, "obs-000009", self.a), 1.0, "ON", "vlm_text",
                                              text="on the shelf").key
 
     def test_every_edge_type_exists_with_the_right_endpoints(self):
         self.g.add_edge("ABOUT", self.ev, self.a)
-        self.g.add_edge("ANSWERS", self.vlm, self.ev)
+        self.g.add_edge("ANSWERS", self.ans, self.ev)
         self.g.add_edge("POSSIBLY_SAME_AS", self.a, self.b, {"score": 0.4, "reasons": ["same_class"]})
         self.assertEqual({e.type for e in self.g.edges()}, set(EDGE_TYPES))
         for e in self.g.edges():
@@ -589,30 +599,34 @@ class EdgeTests(unittest.TestCase):
 
     def test_structural_edges_cannot_be_added_by_hand(self):
         for etype, s, t in (("SEEN_IN", self.sig, self.b), ("IN_SESSION", self.a, SessionKey(S1)),
-                            ("CLAIMS_LOCATION", self.vlm, self.loc)):
+                            ("CLAIMS_LOCATION", self.vlm, self.loc), ("IN_ANSWER", self.sig, self.ans)):
             with self.subTest(etype=etype), self.assertRaises(GraphError):
                 self.g.add_edge(etype, s, t)
-        self.assertEqual(STRUCTURAL_EDGE_TYPES, {"SEEN_IN", "IN_SESSION", "CLAIMS_LOCATION"})
+        self.assertEqual(STRUCTURAL_EDGE_TYPES, {"SEEN_IN", "IN_SESSION", "CLAIMS_LOCATION", "IN_ANSWER"})
 
     def test_structural_edges_match_their_keys(self):
         self.assertEqual([e.target for e in self.g.edges_from(self.sig, "SEEN_IN")], [self.a])
         self.assertEqual([e.target for e in self.g.edges_from(self.a, "IN_SESSION")], [SessionKey(S1)])
         self.assertEqual([e.source for e in self.g.edges_to(self.loc, "CLAIMS_LOCATION")], [self.vlm])
+        self.assertEqual([e.target for e in self.g.edges_from(self.vlm, "IN_ANSWER")], [self.ans])
+        self.assertEqual(self.g.edges_from(self.sig, "IN_ANSWER"), [])  # detector sightings have no answer
 
     def test_edges_never_cross_sessions(self):
         self.g.add_session(S2, VIDEO)
         c = self.g.open_track(S2, 7).key
         seen(self.g, "obs-000001", c, 1.0)
-        other_vlm = vlm_sighting(self.g, "obs-000002", c, 1.0).key
+        vlm_sighting(self.g, "obs-000002", c, 1.0)
+        other_ans = VlmAnswerKey(S2, "obs-000002")  # also names ev-000001, but in S2
         other_ev = self.g.add_event(EventKey(S2, "ev-000001"), "scene_change", 1.0, vlm_requested=True).key
-        for etype, s, t in (("POSSIBLY_SAME_AS", self.a, c), ("ANSWERS", self.vlm, other_ev),
-                            ("ANSWERS", other_vlm, self.ev), ("ABOUT", self.ev, c)):
+        for etype, s, t in (("POSSIBLY_SAME_AS", self.a, c), ("ANSWERS", self.ans, other_ev),
+                            ("ANSWERS", other_ans, self.ev), ("ABOUT", self.ev, c)):
             with self.subTest(etype=etype, s=str(s)), self.assertRaises(GraphError):
                 self.g.add_edge(etype, s, t)
 
-    def test_answers_must_come_from_a_vlm_sighting(self):
-        with self.assertRaises(GraphError):
-            self.g.add_edge("ANSWERS", self.sig, self.ev)
+    def test_answers_must_come_from_an_answer_node(self):
+        for source in (self.sig, self.vlm):  # a detector or VLM sighting is not an answer
+            with self.subTest(source=str(source)), self.assertRaises(GraphError):
+                self.g.add_edge("ANSWERS", source, self.ev)
 
     def test_unknown_type_wrong_kinds_missing_node_self_link_and_duplicates(self):
         with self.assertRaises(GraphError):
@@ -643,29 +657,34 @@ class EdgeTests(unittest.TestCase):
             self.assertEqual(len(both), 1)
 
     def test_valid_answer(self):
-        e = self.g.add_edge("ANSWERS", self.vlm, self.ev)
-        self.assertEqual((e.source, e.target), (self.vlm, self.ev))
+        e = self.g.add_edge("ANSWERS", self.ans, self.ev)
+        self.assertEqual((e.source, e.target), (self.ans, self.ev))
 
     def test_answers_needs_a_vlm_request(self):  # adversarial repro: vlm_requested=False accepted
         no_req = self.g.add_event(EventKey(S1, "ev-000002"), "scene_change", 1.0, vlm_requested=False).key
+        ans = vlm_answer(self.g, "obs-000010", S1, 1.0, request_ref="ev-000002", count=0)
         with self.assertRaises(GraphError):
-            self.g.add_edge("ANSWERS", self.vlm, no_req)
+            self.g.add_edge("ANSWERS", ans, no_req)
 
-    def test_one_vlm_message_answers_one_event(self):  # adversarial repro: one sighting answered two events
-        other = self.g.add_event(EventKey(S1, "ev-000003"), "scene_change", 5.0, vlm_requested=True).key
-        self.g.add_edge("ANSWERS", self.vlm, self.ev)
+    def test_answer_links_only_to_its_exact_request_ref(self):  # one answer answers exactly one event
+        other = self.g.add_event(EventKey(S1, "ev-000003"), "scene_change", 1.0, vlm_requested=True).key
+        with self.assertRaises(GraphError):  # same session, same time, requested a look: still not its request
+            self.g.add_edge("ANSWERS", self.ans, other)
+        self.g.add_edge("ANSWERS", self.ans, self.ev)
         with self.assertRaises(GraphError):
-            self.g.add_edge("ANSWERS", self.vlm, other)
-        second_obj = vlm_sighting(self.g, "obs-000009", self.b, 1.0).key  # same VLM message, another object
-        with self.assertRaises(GraphError):
-            self.g.add_edge("ANSWERS", second_obj, other)
-        self.g.add_edge("ANSWERS", second_obj, self.ev)  # same request: fine
+            self.g.add_edge("ANSWERS", self.ans, self.ev)  # duplicate relationship
+        vlm_sighting(self.g, "obs-000009", self.b, 1.0)  # same VLM message, another object: same answer node
+        self.assertEqual([e.target for e in self.g.edges_from(self.ans, "ANSWERS")], [self.ev])
+        self.assertEqual(len(self.g.edges_to(self.ans, "IN_ANSWER")), 2)
+        second = vlm_answer(self.g, "obs-000011", S1, 1.0, request_ref="ev-000001", count=0)
+        self.g.add_edge("ANSWERS", second, self.ev)  # a second answer to the same request is allowed
+        self.assertEqual(len(self.g.edges_to(self.ev, "ANSWERS")), 2)
 
     def test_lookups_in_both_directions_are_stable(self):
-        self.g.add_edge("ANSWERS", self.vlm, self.ev)
-        self.assertEqual([e.type for e in self.g.edges_from(self.vlm)], ["ANSWERS", "CLAIMS_LOCATION", "SEEN_IN"])
+        self.g.add_edge("ANSWERS", self.ans, self.ev)
+        self.assertEqual([e.type for e in self.g.edges_from(self.vlm)], ["CLAIMS_LOCATION", "IN_ANSWER", "SEEN_IN"])
         self.assertEqual([e.source for e in self.g.edges_to(self.a, "SEEN_IN")], [self.sig, self.vlm])
-        self.assertEqual([e.source for e in self.g.edges_to(self.ev)], [self.vlm])
+        self.assertEqual([e.source for e in self.g.edges_to(self.ev)], [self.ans])
 
     def test_edge_props_are_deeply_read_only(self):
         props = {"score": 0.4, "reasons": ["same_class", {"gap_s": 1.2}]}
@@ -907,6 +926,304 @@ class KeyValidationTests(unittest.TestCase):
         self.assertIn(SessionKey(S1), g)
         with self.assertRaises(GraphError):
             g.get([1])
+
+
+# ------------------------------------------------------------------ Stage 2.2 additions
+class VlmAnswerTests(unittest.TestCase):
+    def setUp(self):
+        self.g = MemoryGraph()
+        self.g.add_session(S1, VIDEO)
+        self.k = self.g.open_track(S1, 25).key
+        seen(self.g, "obs-000120", self.k, 11.0081)
+
+    def test_empty_answer_is_a_real_answer_node(self):  # real handoff: obs-000098 answered ev-000008 with []
+        ev = self.g.add_event(EventKey(S1, "ev-000008"), "scene_change", 7.0718, vlm_requested=True).key
+        a = self.g.add_vlm_answer(VlmAnswerKey(S1, "obs-000098"), 7.0718, "ev-000008", 0,
+                                  meta={"frame_id": 212, "image_uri": "frames/f000212.jpg"})
+        self.assertEqual((a.object_count, a.request_ref, a.provenance, a.t), (0, "ev-000008", "vlm_interpreted", 7.0718))
+        self.g.add_edge("ANSWERS", a.key, ev)
+        self.assertEqual([e.source for e in self.g.edges_to(ev, "ANSWERS")], [a.key])
+        self.assertEqual(self.g.edges_to(a.key, "IN_ANSWER"), [])
+        self.assertEqual(self.g.get(a.key).meta["image_uri"], "frames/f000212.jpg")
+
+    def test_answer_validation(self):
+        key = VlmAnswerKey(S1, "obs-000128")
+        for bad in (dict(request_ref=""), dict(request_ref=None), dict(request_ref=5), dict(object_count=-1),
+                    dict(object_count=True), dict(object_count=1.0), dict(t=float("nan")), dict(t=-1.0),
+                    dict(meta=[1]), dict(meta={"x": float("inf")})):
+            args = dict(t=11.0, request_ref="ev-000013", object_count=1, meta=None)
+            args.update(bad)
+            with self.subTest(bad=bad), self.assertRaises(GraphError):
+                self.g.add_vlm_answer(key, args["t"], args["request_ref"], args["object_count"], meta=args["meta"])
+        self.assertNotIn(key, self.g)
+        with self.assertRaises(GraphError):
+            self.g.add_vlm_answer(VlmAnswerKey(S2, "obs-1"), 1.0, "ev-1", 0)  # unknown session
+        with self.assertRaises(GraphError):
+            self.g.add_vlm_answer(EventKey(S1, "obs-1"), 1.0, "ev-1", 0)  # wrong key kind
+        for bad_id in ("", 5, None):
+            with self.assertRaises(GraphError):
+                VlmAnswerKey(S1, bad_id)
+
+    def test_duplicate_answer_id_is_refused(self):
+        self.g.add_vlm_answer(VlmAnswerKey(S1, "obs-000128"), 11.0081, "ev-000013", 1)
+        with self.assertRaises(GraphError):
+            self.g.add_vlm_answer(VlmAnswerKey(S1, "obs-000128"), 11.0081, "ev-000014", 1)
+        self.assertEqual(self.g.get(VlmAnswerKey(S1, "obs-000128")).request_ref, "ev-000013")
+
+    def test_vlm_sighting_needs_its_answer_at_the_same_time(self):
+        sk = SightingKey(S1, "obs-000128", self.k)
+        with self.assertRaises(GraphError):  # no answer node yet
+            self.g.add_sighting(sk, 11.0081, "vlm_interpreted", "book", "visible", "vlm")
+        self.g.add_vlm_answer(VlmAnswerKey(S1, "obs-000128"), 11.0081, "ev-000013", 1)
+        with self.assertRaises(GraphError):  # same message, different capture time
+            self.g.add_sighting(sk, 11.5, "vlm_interpreted", "book", "visible", "vlm")
+        self.assertNotIn(sk, self.g)
+        self.g.add_sighting(sk, 11.0081, "vlm_interpreted", "book", "visible", "vlm")
+        self.assertEqual([e.target for e in self.g.edges_from(sk, "IN_ANSWER")], [VlmAnswerKey(S1, "obs-000128")])
+
+    def test_detector_sighting_never_links_to_an_answer(self):
+        self.g.add_vlm_answer(VlmAnswerKey(S1, "obs-000121"), 11.5, "ev-000013", 1)
+        s = seen(self.g, "obs-000121", self.k, 11.5)  # same msg_id as an answer (not possible in real data)
+        self.assertEqual(self.g.edges_from(s.key, "IN_ANSWER"), [])
+
+    def test_answer_in_mono_session_keeps_integer_time(self):
+        g = MemoryGraph()
+        g.add_session(S1, MONO)
+        a = g.add_vlm_answer(VlmAnswerKey(S1, "obs-1"), 1_000_000_007, "ev-1", 0)
+        self.assertEqual(a.t, 1_000_000_007)
+        with self.assertRaises(GraphError):
+            g.add_vlm_answer(VlmAnswerKey(S1, "obs-2"), 1.5, "ev-1", 0)
+
+
+class SeenStateTests(unittest.TestCase):
+    def setUp(self):
+        self.g = MemoryGraph()
+        self.g.add_session(S1, VIDEO)
+        self.k = self.g.open_track(S1, 7).key
+
+    def detector(self, msg, t, state, bbox=None):
+        return self.g.add_sighting(SightingKey(S1, msg, self.k), t, "observed", "bottle", state, "tracker",
+                                   confidence_value=0.5, confidence_kind="tracker_score", bbox=bbox)
+
+    def test_only_seen_states_move_first_and_last_seen(self):
+        self.assertEqual(SEEN_STATES, ("visible", "held", "occluded"))
+        self.detector("obs-1", 1.0, "visible", [0.1, 0.1, 0.2, 0.2])
+        for i, state in enumerate(("lost", "out_of_frame", "unknown")):
+            self.detector(f"obs-x{i}", 9.0 + i, state)  # stored, but no time moves
+            self.detector(f"obs-y{i}", 0.1 + i / 100, state)
+        node = self.g.get(self.k)
+        self.assertEqual((node.first_seen, node.last_seen), (1.0, 1.0))
+        self.detector("obs-2", 2.0, "held", [0.1, 0.1, 0.2, 0.2])
+        self.detector("obs-3", 3.0, "occluded", [0.1, 0.1, 0.2, 0.2])
+        node = self.g.get(self.k)
+        self.assertEqual((node.first_seen, node.last_seen), (1.0, 3.0))
+        self.assertEqual(self.g.get(SightingKey(S1, "obs-x0", self.k)).state, "lost")
+
+    def test_track_seen_only_as_lost_has_no_times(self):
+        self.detector("obs-1", 5.0, "lost")
+        self.assertEqual((self.g.get(self.k).first_seen, self.g.get(self.k).last_seen), (None, None))
+
+
+class MetaTests(unittest.TestCase):
+    def setUp(self):
+        self.g = MemoryGraph()
+        self.g.add_session(S1, VIDEO)
+        self.k = self.g.open_track(S1, 7).key
+
+    def test_meta_is_stored_deep_frozen_and_exported(self):
+        raw = {"frame_id": 15, "t_sent_wall": "2026-12-04T19:08:48.643Z", "capture_times": {"video_t_s": 0.5},
+               "frame_refs": [{"frame_id": 1}]}
+        s = self.g.add_sighting(SightingKey(S1, "obs-1", self.k), 0.5, "observed", "bottle", "visible", "tracker",
+                                bbox=[0.1, 0.1, 0.2, 0.2], meta=raw)
+        e = self.g.add_event(EventKey(S1, "ev-1"), "scene_change", 0.5, meta=raw)
+        raw["frame_id"] = 99
+        raw["frame_refs"].append({"frame_id": 2})
+        for node in (s, e):
+            self.assertEqual(node.meta["frame_id"], 15)
+            self.assertEqual(node.meta["frame_refs"], ({"frame_id": 1},))
+            with self.assertRaises(TypeError):
+                node.meta["frame_id"] = 1
+        exported = [n for n in self.g.to_dict()["nodes"] if n["kind"] == "SightingNode"][0]
+        self.assertEqual(exported["meta"]["capture_times"], {"video_t_s": 0.5})
+        self.assertEqual(self.g.get(self.k).first_seen, 0.5)
+
+    def test_bad_meta_is_refused_and_leaves_no_trace(self):
+        before = self.g.to_dict()
+        for i, bad in enumerate(([1, 2], "x", {"v": float("nan")}, {"s": {1}}, {3: "x"})):
+            with self.subTest(bad=bad):
+                with self.assertRaises(GraphError):
+                    self.g.add_sighting(SightingKey(S1, f"obs-{i}", self.k), 0.5, "observed", "bottle", "visible",
+                                        "tracker", bbox=[0.1, 0.1, 0.2, 0.2], meta=bad)
+                with self.assertRaises(GraphError):
+                    self.g.add_event(EventKey(S1, f"ev-{i}"), "scene_change", 0.5, meta=bad)
+        self.assertEqual(self.g.to_dict(), before)
+
+
+class StartNewInstanceTests(unittest.TestCase):
+    def setUp(self):
+        self.g = MemoryGraph()
+        self.g.add_session(S1, VIDEO)
+        self.old = self.g.open_track(S1, 7).key
+        seen(self.g, "obs-1", self.old, 1.0)
+        self.g.set_track_status(self.old, "visible", 1.0, "obs-1")
+
+    def test_new_instance_while_open_leaves_the_old_one_untouched(self):
+        before = self.g.get(self.old)
+        new = self.g.start_new_instance(S1, 7).key
+        self.assertEqual(new, TrackKey(S1, 7, 2))
+        self.assertIs(self.g.get(self.old), before)  # still open, still 'visible' as of 1.0, no inference
+        self.assertFalse(self.g.get(self.old).closed)
+        self.assertEqual(self.g.open_track(S1, 7).key, new)  # the newest instance takes new detections
+        self.assertEqual([e.target for e in self.g.edges_from(new, "IN_SESSION")], [SessionKey(S1)])
+
+    def test_refused_without_an_open_newest_instance(self):
+        with self.assertRaises(GraphError):
+            self.g.start_new_instance(S1, 99)  # no instance at all
+        hide(self.g, self.old, 2.0)
+        self.g.close_track(self.old)
+        with self.assertRaises(GraphError):
+            self.g.start_new_instance(S1, 7)  # closed: open_track already starts a new one
+        for bad in (-1, True, "7"):
+            with self.assertRaises(GraphError):
+                self.g.start_new_instance(S1, bad)
+        with self.assertRaises(GraphError):
+            self.g.start_new_instance("no-such-session", 7)
+
+
+def _assert_deeply_immutable(test, value, path="value"):
+    """Everything stored in the graph must be impossible to change in place (the transaction snapshot
+    relies on this)."""
+    from dataclasses import FrozenInstanceError, fields as dc_fields
+    from types import MappingProxyType
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return
+    if isinstance(value, MappingProxyType):
+        for k, v in value.items():
+            _assert_deeply_immutable(test, v, f"{path}.{k}")
+        return
+    if isinstance(value, tuple):
+        for i, v in enumerate(value):
+            _assert_deeply_immutable(test, v, f"{path}[{i}]")
+        return
+    if hasattr(value, "__dataclass_fields__"):
+        first = dc_fields(value)[0].name
+        with test.assertRaises(FrozenInstanceError, msg=path):
+            setattr(value, first, getattr(value, first))
+        for f in dc_fields(value):
+            _assert_deeply_immutable(test, getattr(value, f.name), f"{path}.{f.name}")
+        return
+    test.fail(f"{path} holds a mutable or unexpected {type(value).__name__}")
+
+
+class TransactionTests(unittest.TestCase):
+    def setUp(self):
+        self.g = MemoryGraph()
+        self.g.add_session(S1, VIDEO)
+        self.k = self.g.open_track(S1, 7).key
+        seen(self.g, "obs-1", self.k, 1.0)
+        self.g.set_track_status(self.k, "visible", 1.0, "obs-1")
+        self.g.add_event(EventKey(S1, "ev-9"), "object_disappeared", 9.0, vlm_requested=True)
+
+    def snapshot(self):
+        return (self.g.to_dict(), dict(self.g._nodes), dict(self.g._edges), dict(self.g._latest_instance))
+
+    def every_kind_of_change(self):
+        """Touch every mutable table and every kind of state, then fail halfway."""
+        g = self.g
+        g.add_session(S2, VIDEO)
+        g.add_coverage_gap(S1, 5.0, 6.0, VIDEO, "st-1")
+        other = g.open_track(S1, 40).key
+        seen(g, "obs-2", self.k, 3.0)  # moves last_seen of an existing track
+        g.add_class_vote(self.k, "cup", 0.5)
+        g.set_track_status(self.k, "not_currently_visible", 3.0, "ev-2")
+        g.close_track(self.k)
+        g.open_track(S1, 7)  # new instance #2: changes the instance counter
+        g.start_new_instance(S1, 7)  # #3 while #2 is open
+        a = vlm_answer(g, "obs-3", S1, 2.0, request_ref="ev-9")
+        vlm_sighting(g, "obs-3", self.k, 2.0)
+        g.add_location_claim(LocationClaimKey(S1, "obs-3", self.k), 2.0, "ON", "vlm_text", text="on the desk")
+        g.add_edge("ANSWERS", a, EventKey(S1, "ev-9"))
+        g.add_edge("ABOUT", EventKey(S1, "ev-9"), other)
+        g.add_edge("POSSIBLY_SAME_AS", self.k, other)
+        g.add_event(EventKey(S1, "ev-10"), "scene_change", 4.0, evidence={"x": [1, 2]}, meta={"m": 1})
+        g.add_event(EventKey(S1, "ev-10"), "scene_change", 4.0)  # duplicate: GraphError halfway through
+
+    def test_failure_halfway_restores_everything_exactly(self):
+        before = self.snapshot()
+        with self.assertRaises(GraphError):
+            with self.g.transaction():
+                self.every_kind_of_change()
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.g.open_track(S1, 7).key, self.k)  # counter restored: #1 is still the open one
+        self.assertNotIn(SessionKey(S2), self.g)
+
+    def test_any_exception_rolls_back_and_is_re_raised(self):
+        before = self.snapshot()
+        with self.assertRaises(ZeroDivisionError):
+            with self.g.transaction():
+                seen(self.g, "obs-2", self.k, 3.0)
+                1 / 0
+        self.assertEqual(self.snapshot(), before)
+
+    def test_success_keeps_all_changes(self):
+        with self.g.transaction():
+            seen(self.g, "obs-2", self.k, 3.0)
+            self.g.add_class_vote(self.k, "bottle", 1.0)
+        self.assertEqual(self.g.get(self.k).last_seen, 3.0)
+        self.assertEqual(self.g.get(self.k).label, "bottle")
+
+    def test_nested_transactions_are_refused_and_flag_is_reset(self):
+        before = self.snapshot()
+        with self.assertRaises(GraphError):
+            with self.g.transaction():
+                seen(self.g, "obs-2", self.k, 3.0)
+                with self.g.transaction():
+                    pass
+        self.assertEqual(self.snapshot(), before)  # the outer block was rolled back too
+        with self.g.transaction():  # usable again after a failure
+            seen(self.g, "obs-2", self.k, 3.0)
+        self.assertEqual(self.g.get(self.k).last_seen, 3.0)
+
+    def test_everything_stored_is_deeply_immutable(self):
+        g = self.g  # every node kind, nested evidence / meta / props, gaps, votes and status history
+        g.add_edge("POSSIBLY_SAME_AS", self.k, g.open_track(S1, 40).key, {"reasons": ["same_class", {"g": 1}]})
+        g.add_coverage_gap(S1, 5.0, None, VIDEO, "st-1")
+        a = vlm_answer(g, "obs-3", S1, 1.0, request_ref="ev-9")
+        vlm_sighting(g, "obs-3", self.k, 1.0)
+        g.add_location_claim(LocationClaimKey(S1, "obs-3", self.k), 1.0, "ON", "vlm_text", text="on the desk")
+        g.add_edge("ANSWERS", a, EventKey(S1, "ev-9"))
+        g.add_event(EventKey(S1, "ev-10"), "scene_change", 4.0, evidence={"x": [1, {"y": 2}]}, meta={"m": [1]})
+        g.add_class_vote(self.k, "cup", 0.5)
+        for key, node in g._nodes.items():
+            _assert_deeply_immutable(self, key, str(key))
+            _assert_deeply_immutable(self, node, str(key))
+        for ident, edge in g._edges.items():
+            _assert_deeply_immutable(self, ident, str(ident))
+            _assert_deeply_immutable(self, edge, edge.type)
+        for k, v in g._latest_instance.items():
+            self.assertIsInstance(v, int)
+            _assert_deeply_immutable(self, k)
+        for mutable in ([1], {"a": 1}, {1}):  # the checker itself does catch mutable values
+            with self.assertRaises(AssertionError):
+                _assert_deeply_immutable(self, mutable)
+
+    def test_answer_nodes_export_deterministically(self):
+        def build(order):
+            g = MemoryGraph()
+            g.add_session(S1, VIDEO)
+            k = g.open_track(S1, 7).key
+            seen(g, "obs-1", k, 1.0)
+            g.add_event(EventKey(S1, "ev-1"), "scene_change", 1.0, vlm_requested=True, meta={"b": 1, "a": 2})
+            msgs = [("obs-2", 0), ("obs-3", 1)] if order == 0 else [("obs-3", 1), ("obs-2", 0)]
+            for msg, count in msgs:
+                g.add_vlm_answer(VlmAnswerKey(S1, msg), 1.0, "ev-1", count, meta={"z": 1, "y": [2]})
+                if count:
+                    g.add_sighting(SightingKey(S1, msg, k), 1.0, "vlm_interpreted", "cup", "visible", "vlm")
+                g.add_edge("ANSWERS", VlmAnswerKey(S1, msg), EventKey(S1, "ev-1"))
+            return g.to_dict()
+        self.assertEqual(json.dumps(build(0)), json.dumps(build(1)))
+        kinds = [n["kind"] for n in build(0)["nodes"]]
+        self.assertEqual(kinds[-2:], ["VlmAnswerNode", "VlmAnswerNode"])
 
 
 class IsolationTests(unittest.TestCase):

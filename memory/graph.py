@@ -1,14 +1,20 @@
-"""Milestone 2, Stage 2.1: in-memory graph data structures (no rules, no message handling yet).
+"""Milestone 2: in-memory graph data structures.
+
+Stage 2.1 built the structures; Stage 2.2 added what the message builder (memory/build_graph.py) needs:
+VLM answer nodes, raw message metadata on evidence nodes, "seen" detector states, a new-instance call for
+reused track ids, and transactions. This module still handles no messages itself.
 
 What lives here
-- Keys: SessionKey, TrackKey (session_id, track_id, instance), SightingKey, LocationClaimKey, EventKey.
-  The structured fields ARE the identity; str(key) is only for display.
-- Nodes: SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode (frozen dataclasses whose
-  nested data is frozen too: dicts become read-only mappings, lists become tuples).
+- Keys: SessionKey, TrackKey (session_id, track_id, instance), SightingKey, LocationClaimKey, EventKey,
+  VlmAnswerKey (session_id, msg_id). The structured fields ARE the identity; str(key) is only for display.
+- Nodes: SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode (frozen
+  dataclasses whose nested data is frozen too: dicts become read-only mappings, lists become tuples).
 - Edges: a fixed set of types, each allowed only between specific node kinds and never across sessions.
-  SEEN_IN, IN_SESSION and CLAIMS_LOCATION are structural: the graph creates them itself.
+  SEEN_IN, IN_SESSION, CLAIMS_LOCATION and IN_ANSWER are structural: the graph creates them itself.
+  ANSWERS goes from a VLM answer node to exactly the event its request_ref names.
   POSSIBLY_SAME_AS is undirected and stored once, in a canonical direction.
 - MemoryGraph: the container. All changes go through its methods. Nothing is ever removed.
+  transaction() groups several changes so they apply completely or not at all.
 - GraphConfig: identity-link settings, stored for Stage 2.5 and not used yet.
 
 Rules kept on purpose
@@ -16,17 +22,25 @@ Rules kept on purpose
   Session) are separate. Recording a gap never touches any track.
 - A tracker track_id is only meaningful inside one session; a track_id reused after its track was
   closed becomes a new instance (#2, #3, ...). A closed track takes no new detector evidence; it only
-  accepts delayed VLM evidence about a moment at or before it was last seen.
-- Detector sightings are the only source of a track's first_seen / last_seen (updated by add_sighting).
+  accepts delayed VLM evidence about a moment at or before it was last seen. start_new_instance() starts
+  a new instance while the newest one is still open (only for evidence that the tracker reused the id);
+  the old instance is left exactly as it was.
+- Detector sightings in a SEEN state (visible, held, occluded: the states the contract requires a bbox for)
+  are the only source of a track's first_seen / last_seen (updated by add_sighting). Detector sightings in
+  the lost / out_of_frame / unknown states are stored but move no times. VLM sightings never move them.
+- A VLM observation message is ONE VlmAnswerNode, also when it lists zero objects: an empty answer is a
+  real answer, not a missing one. Its sightings need that node first and are linked to it by IN_ANSWER.
 - The current status comes from the chronologically latest status entry, not from the latest call.
   A track can only be closed once its current status is no longer 'visible'.
 - Every time is a CAPTURE time (video_t_s or t_capture_mono_ns of the evidence), never a send time.
   Each session must declare its time basis explicitly (memory.ingest's session_time_basis gives it):
   video_t_s times are finite seconds >= 0, stored as floats; t_capture_mono_ns times must be integers
   >= 0 and stay integers (no precision loss). Units are never guessed from a value's size.
-- Identifiers (session_id, msg_id, cause_msg_id, source_component) are non-empty strings; free text
-  (description, location text) is a string or None. Nothing is converted silently.
+- Identifiers (session_id, msg_id, cause_msg_id, source_component, request_ref) are non-empty strings;
+  free text (description, location text) is a string or None. Nothing is converted silently.
 - Location claims keep the contract's relation, text, basis and location_id exactly as received.
+- meta (on sightings, events and VLM answers) keeps raw message fields the graph does not interpret
+  (frame references, send time, model names, ...), deep-frozen, finite numbers only.
 - to_dict() is deterministic: the same content gives the same output whatever the insertion order.
 
 Not a security boundary
@@ -39,6 +53,7 @@ Never imports torch, sqlite3, perception or the old prototype modules, and does 
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass, field, fields, replace
 from types import MappingProxyType
 from typing import Any, Mapping, Optional, Union, get_args
@@ -52,6 +67,9 @@ TRACK_STATUSES = ("visible", "not_currently_visible", "possibly_carried")
 # disappearance decided for the last-seen moment outranks the sighting at that same moment.
 _STATUS_RANK = {s: i for i, s in enumerate(TRACK_STATUSES)}
 TIME_BASES = ("video_t_s", "t_capture_mono_ns")
+# Detector states meaning "detected in this frame" (the contract requires a bbox exactly for these). Only
+# detector sightings in these states move a track's first_seen / last_seen.
+SEEN_STATES = ("visible", "held", "occluded")
 RELATIONS = get_args(Relation)
 LOCATION_BASES = get_args(LocationBasis)
 PROVENANCES = get_args(Provenance)
@@ -140,10 +158,19 @@ def _freeze(v, path="value"):
     raise GraphError(f"{path}: unsupported type {type(v).__name__} (use dict, list, str, number, bool, None)")
 
 
+def _meta(meta) -> Mapping[str, Any]:
+    """Raw message fields kept as received: a mapping (or None), deep-frozen, finite numbers only."""
+    if meta is None:
+        return MappingProxyType({})
+    if not isinstance(meta, Mapping):
+        raise GraphError("meta must be a mapping")
+    return _freeze(meta, "meta")
+
+
 # ------------------------------------------------------------------ configuration
 @dataclass(frozen=True)
 class GraphConfig:
-    """Identity-link settings for Stage 2.5. Stored only; nothing reads them in Stage 2.1."""
+    """Identity-link settings for Stage 2.5. Stored only; nothing reads them yet."""
     link_threshold: float = 0.7
     link_window_s: float = 6.0
 
@@ -221,6 +248,20 @@ class EventKey:
         return f"evt:{self.session_id}:{self.msg_id}"
 
 
+@dataclass(frozen=True, order=True)
+class VlmAnswerKey:
+    """One VLM observation message (the VLM's reply to one request), whatever number of objects it lists."""
+    session_id: str
+    msg_id: str
+
+    def __post_init__(self):
+        _ident("session_id", self.session_id)
+        _ident("msg_id", self.msg_id)
+
+    def __str__(self):
+        return f"ans:{self.session_id}:{self.msg_id}"
+
+
 def _check_evidence_key(key):
     _ident("session_id", key.session_id)
     _ident("msg_id", key.msg_id)
@@ -230,8 +271,8 @@ def _check_evidence_key(key):
         raise GraphError(f"key session {key.session_id} differs from its track's session {key.track.session_id}")
 
 
-NodeKey = Union[SessionKey, TrackKey, SightingKey, LocationClaimKey, EventKey]
-_KIND_ORDER = {SessionKey: 0, TrackKey: 1, SightingKey: 2, LocationClaimKey: 3, EventKey: 4}
+NodeKey = Union[SessionKey, TrackKey, SightingKey, LocationClaimKey, EventKey, VlmAnswerKey]
+_KIND_ORDER = {SessionKey: 0, TrackKey: 1, SightingKey: 2, LocationClaimKey: 3, EventKey: 4, VlmAnswerKey: 5}
 
 
 def _flat(key) -> tuple:
@@ -316,6 +357,7 @@ class SightingNode:
     confidence_kind: Optional[str] = None
     bbox: Optional[tuple[float, float, float, float]] = None
     description: Optional[str] = None
+    meta: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # raw fields, deeply read-only
 
 
 @dataclass(frozen=True)
@@ -337,9 +379,22 @@ class EventNode:
     vlm_requested: bool = False
     decided_at: Optional[Union[int, float]] = None
     evidence: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # deeply read-only
+    meta: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # raw fields, deeply read-only
 
 
-Node = Union[SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode]
+@dataclass(frozen=True)
+class VlmAnswerNode:
+    """One VLM observation message. object_count == 0 is a real, empty answer ("looked, listed nothing"),
+    which is different from a request that never got an answer (no node at all)."""
+    key: VlmAnswerKey
+    t: Union[int, float]  # capture time of the frame the VLM looked at (not when the answer arrived)
+    request_ref: str  # msg_id of the event that asked; ANSWERS may only point at that event
+    object_count: int  # number of objects the VLM listed
+    meta: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))  # raw fields, deeply read-only
+    provenance: str = field(default="vlm_interpreted", init=False)  # always: perception's VLM tier
+
+
+Node = Union[SessionNode, TrackNode, SightingNode, LocationClaimNode, EventNode, VlmAnswerNode]
 
 
 # ------------------------------------------------------------------ edges
@@ -348,11 +403,13 @@ EDGE_TYPES = MappingProxyType({
     "IN_SESSION": (TrackKey, SessionKey),
     "SEEN_IN": (SightingKey, TrackKey),
     "CLAIMS_LOCATION": (SightingKey, LocationClaimKey),
+    "IN_ANSWER": (SightingKey, VlmAnswerKey),  # a VLM sighting -> the answer message it belongs to
     "ABOUT": (EventKey, TrackKey),
-    "ANSWERS": (SightingKey, EventKey),
+    "ANSWERS": (VlmAnswerKey, EventKey),  # an answer -> the event its request_ref names
     "POSSIBLY_SAME_AS": (TrackKey, TrackKey),
 })
-STRUCTURAL_EDGE_TYPES = frozenset({"IN_SESSION", "SEEN_IN", "CLAIMS_LOCATION"})  # created by the graph only
+# created by the graph only
+STRUCTURAL_EDGE_TYPES = frozenset({"IN_SESSION", "SEEN_IN", "CLAIMS_LOCATION", "IN_ANSWER"})
 UNDIRECTED_EDGE_TYPES = frozenset({"POSSIBLY_SAME_AS"})  # stored once, smaller key first
 
 
@@ -403,10 +460,44 @@ class MemoryGraph:
         self._nodes: dict[NodeKey, Node] = {}
         self._edges: dict[tuple, Edge] = {}
         self._latest_instance: dict[tuple[str, int], int] = {}  # (session_id, track_id) -> newest instance
+        self._in_transaction = False
 
     @property
     def config(self) -> GraphConfig:
         return self._config
+
+    # ---- transactions
+    @contextmanager
+    def transaction(self):
+        """Group several changes so they apply completely or not at all:
+
+            with graph.transaction():
+                graph.open_track(...)
+                graph.add_sighting(...)
+
+        If anything inside the block raises (GraphError or any other exception), every change made inside
+        it is undone (nodes, edges, track instance counters, session gaps, track state) and the exception
+        is re-raised. Nested transactions are refused with GraphError.
+
+        How: the three internal tables (_nodes, _edges, _latest_instance) are copied on entry and put back
+        on failure. A shallow copy is a complete snapshot here because nothing stored in them can change
+        in place: keys and nodes are frozen dataclasses, their nested values are tuples, scalars or
+        read-only mappings over private copies, and the instance counters are ints. Every change replaces
+        a table entry; none edits a stored value. Cost: one copy of the tables per transaction.
+        """
+        if self._in_transaction:
+            raise GraphError("nested transactions are not supported")
+        saved = (dict(self._nodes), dict(self._edges), dict(self._latest_instance))
+        self._in_transaction = True
+        try:
+            yield self
+        except BaseException:
+            for table, copy in zip((self._nodes, self._edges, self._latest_instance), saved):
+                table.clear()
+                table.update(copy)
+            raise
+        finally:
+            self._in_transaction = False
 
     # ---- generic
     def __contains__(self, key) -> bool:
@@ -488,16 +579,39 @@ class MemoryGraph:
 
     # ---- tracks (all changes go through these methods)
     def open_track(self, session_id: str, track_id: int) -> TrackNode:
-        """Return the open instance of this track id, or create the next instance (and its IN_SESSION edge)."""
-        self._require(SessionKey(session_id), SessionKey)
-        if isinstance(track_id, bool) or not isinstance(track_id, int) or track_id < 0:
-            raise GraphError(f"track_id must be an int >= 0, got {track_id!r}")
-        n = self._latest_instance.get((session_id, track_id))
+        """Return the newest instance of this track id if it is open, or create the next instance (and its
+        IN_SESSION edge)."""
+        n = self._newest_instance(session_id, track_id)
         if n is not None:
             current = self._nodes[TrackKey(session_id, track_id, n)]
             if not current.closed:
                 return current
-        key = TrackKey(session_id, track_id, (n or 0) + 1)
+        return self._create_instance(session_id, track_id, (n or 0) + 1)
+
+    def start_new_instance(self, session_id: str, track_id: int) -> TrackNode:
+        """Create the next instance of a track id although its newest instance is still OPEN.
+
+        Use only with explicit lifecycle evidence that the tracker started a NEW track under a reused id. An
+        object_appeared event alone is not such evidence (the contract does not guarantee one per tracker
+        track), so the Stage 2.2 builder never calls this. The previous instance is left exactly as it is:
+        still open, with its last known status and times. Nothing is inferred about that earlier object (no
+        disappearance, no removal). From now on open_track() returns the new instance. When the newest
+        instance is closed, use open_track(), which already starts a new one."""
+        n = self._newest_instance(session_id, track_id)
+        if n is None:
+            raise GraphError(f"track {track_id} has no instance in session {session_id} yet; use open_track")
+        if self._nodes[TrackKey(session_id, track_id, n)].closed:
+            raise GraphError(f"the newest instance of track {track_id} is closed; use open_track")
+        return self._create_instance(session_id, track_id, n + 1)
+
+    def _newest_instance(self, session_id: str, track_id: int) -> Optional[int]:
+        self._require(SessionKey(session_id), SessionKey)
+        if isinstance(track_id, bool) or not isinstance(track_id, int) or track_id < 0:
+            raise GraphError(f"track_id must be an int >= 0, got {track_id!r}")
+        return self._latest_instance.get((session_id, track_id))
+
+    def _create_instance(self, session_id: str, track_id: int, instance: int) -> TrackNode:
+        key = TrackKey(session_id, track_id, instance)
         node = self._add(TrackNode(key))
         self._latest_instance[(session_id, track_id)] = key.instance
         self._link("IN_SESSION", key, SessionKey(session_id))
@@ -576,12 +690,16 @@ class MemoryGraph:
     def add_sighting(self, key: SightingKey, t, provenance: str, cls: str, state: str,
                      source_component: str, confidence_value: Optional[float] = None,
                      confidence_kind: Optional[str] = None, bbox=None,
-                     description: Optional[str] = None) -> SightingNode:
+                     description: Optional[str] = None, meta: Optional[Mapping] = None) -> SightingNode:
         """Add one object sighting (and its SEEN_IN edge). t is the frame's CAPTURE time, not the send time.
 
-        A detector sighting ('observed') also widens the track's first_seen / last_seen; a VLM sighting never
-        does. On a closed track only a VLM sighting with first_seen <= t <= last_seen is accepted.
-        All or nothing: a refused sighting leaves the graph unchanged.
+        A detector sighting ('observed') in a SEEN state (visible, held, occluded) also widens the track's
+        first_seen / last_seen; other detector states and VLM sightings never do. On a closed track only a VLM
+        sighting with first_seen <= t <= last_seen is accepted.
+        A VLM sighting ('vlm_interpreted') needs the VlmAnswerNode of its message (same session and msg_id,
+        same capture time) first; the graph links them with IN_ANSWER.
+        meta: raw message fields kept as received (see _meta). All or nothing: a refused sighting leaves the
+        graph unchanged.
         """
         self._check_kind(key, SightingKey)
         track = self._require(key.track, TrackKey)
@@ -618,16 +736,31 @@ class MemoryGraph:
             if track.first_seen is None or not track.first_seen <= t <= track.last_seen:
                 raise GraphError(f"track {key.track} is closed: VLM evidence at {t} is outside its observed "
                                  f"lifetime {track.first_seen}..{track.last_seen}")
+        answer_key = None
+        if provenance == "vlm_interpreted":
+            answer_key = VlmAnswerKey(key.session_id, key.msg_id)
+            answer = self._nodes.get(answer_key)
+            if answer is None:
+                raise GraphError(f"VLM sighting {key} needs its answer node {answer_key} first (add_vlm_answer)")
+            if answer.t != t:
+                raise GraphError(f"VLM sighting time {t} differs from its answer's capture time {answer.t}")
+        meta = _meta(meta)
         if key in self._nodes:
             raise GraphError(f"node already exists: {key}")
         node = SightingNode(key, t, provenance, cls, state, source_component, confidence_value,
-                            confidence_kind, bbox, description)
-        new_track = self._widen_seen(track, t) if provenance == "observed" else track
-        # Everything is validated: commit the sighting, its edge and the track times together.
+                            confidence_kind, bbox, description, meta)
+        widen = provenance == "observed" and state in SEEN_STATES
+        new_track = self._widen_seen(track, t) if widen else track
+        # Everything is validated: commit the sighting, its edges and the track times together.
         self._nodes[key] = node
+        added = []
         try:
-            self._link("SEEN_IN", key, key.track)
+            added.append(self._link("SEEN_IN", key, key.track))
+            if answer_key is not None:
+                added.append(self._link("IN_ANSWER", key, answer_key))
         except GraphError:
+            for e in added:
+                del self._edges[(e.type, e.source, e.target)]
             del self._nodes[key]
             raise
         self._nodes[key.track] = new_track
@@ -659,7 +792,10 @@ class MemoryGraph:
         return node
 
     def add_event(self, key: EventKey, event_type: str, t, priority: float = 0.5,
-                  vlm_requested: bool = False, decided_at=None, evidence: Optional[Mapping] = None) -> EventNode:
+                  vlm_requested: bool = False, decided_at=None, evidence: Optional[Mapping] = None,
+                  meta: Optional[Mapping] = None) -> EventNode:
+        """Add an event as perception reported it. decided_at (when perception decided, e.g. a disappearance
+        decided seconds after the last sighting) must be >= t. evidence and meta are stored deep-frozen."""
         self._check_kind(key, EventKey)
         self._require(SessionKey(key.session_id), SessionKey)
         if event_type not in EVENT_TYPES:
@@ -674,12 +810,31 @@ class MemoryGraph:
                 raise GraphError(f"decided_at {decided_at} is before the event time {t}")
         if evidence is not None and not isinstance(evidence, Mapping):
             raise GraphError("evidence must be a mapping")
-        return self._add(EventNode(key, event_type, t, priority, vlm_requested, decided_at,
-                                   _freeze(evidence or {}, "evidence")))
+        evidence = _freeze(evidence or {}, "evidence")
+        return self._add(EventNode(key, event_type, t, priority, vlm_requested, decided_at, evidence, _meta(meta)))
+
+    def add_vlm_answer(self, key: VlmAnswerKey, t, request_ref: str, object_count: int,
+                       meta: Optional[Mapping] = None) -> VlmAnswerNode:
+        """Add one VLM observation message as an answer node, at the capture time of the frame it describes.
+
+        object_count: how many objects the VLM listed; 0 is a real, empty answer. request_ref: msg_id of the
+        event that asked. The ANSWERS edge to that event is added separately (add_edge), once the event
+        exists. The message's VLM sightings need this node first. A repeated answer msg_id is refused.
+        """
+        self._check_kind(key, VlmAnswerKey)
+        self._require(SessionKey(key.session_id), SessionKey)
+        t = self._t(key.session_id, "t", t)
+        _ident("request_ref", request_ref)
+        if isinstance(object_count, bool) or not isinstance(object_count, int) or object_count < 0:
+            raise GraphError(f"object_count must be an int >= 0, got {object_count!r}")
+        return self._add(VlmAnswerNode(key, t, request_ref, object_count, _meta(meta)))
 
     # ---- edges
     def add_edge(self, edge_type: str, source: NodeKey, target: NodeKey, props: Optional[Mapping] = None) -> Edge:
-        """Add an ABOUT, ANSWERS or POSSIBLY_SAME_AS edge. Structural edges are created by the graph itself."""
+        """Add an ABOUT, ANSWERS or POSSIBLY_SAME_AS edge. Structural edges are created by the graph itself.
+
+        ANSWERS: from a VlmAnswerNode to the event whose msg_id is that answer's request_ref (same session),
+        and only if that event requested a VLM look. One answer can therefore answer exactly one event."""
         if edge_type in STRUCTURAL_EDGE_TYPES:
             raise GraphError(f"{edge_type} edges are created by the graph itself, not through add_edge")
         return self._link(edge_type, source, target, props)
@@ -700,16 +855,14 @@ class MemoryGraph:
             raise GraphError(f"SEEN_IN must point at the sighting's own track {source.track}")
         if edge_type == "CLAIMS_LOCATION" and source != SightingKey(target.session_id, target.msg_id, target.track):
             raise GraphError("CLAIMS_LOCATION must come from the sighting with the claim's msg_id and track")
+        if edge_type == "IN_ANSWER" and (src_node.provenance != "vlm_interpreted" or source.msg_id != target.msg_id):
+            raise GraphError("IN_ANSWER must link a VLM sighting to the answer node of its own message")
         if edge_type == "ANSWERS":
-            if src_node.provenance != "vlm_interpreted":
-                raise GraphError("ANSWERS must come from a VLM sighting")
+            if target.msg_id != src_node.request_ref:  # exact request_ref only, so one answer -> one event
+                raise GraphError(f"answer {source} names request_ref {src_node.request_ref!r}; "
+                                 f"it cannot answer {target}")
             if not dst_node.vlm_requested:
                 raise GraphError(f"ANSWERS target {target} did not request a VLM look (vlm_requested is False)")
-            for e in self._edges.values():  # one VLM message answers exactly one request (its request_ref)
-                if e.type == "ANSWERS" and e.source.session_id == source.session_id \
-                        and e.source.msg_id == source.msg_id and e.target != target:
-                    raise GraphError(f"VLM message {source.msg_id} already answers {e.target}; "
-                                     f"it cannot also answer {target}")
         if edge_type in UNDIRECTED_EDGE_TYPES and _sort_key(target) < _sort_key(source):
             source, target = target, source  # one canonical direction
         ident = (edge_type, source, target)
