@@ -77,3 +77,15 @@ Each person works on their own laptop with their own clone, on their own branch.
 ## Person A log (perception)
 
 ## Person B log (memory)
+
+- 2026-12-06 changed: completed Milestone 1, message ingestion (`memory/ingest.py`), and Stage 2.1, in-memory graph structures (`memory/graph.py`); commit `5e4add8` (B: add memory ingestion (Milestone 1) and in-memory graph (Stage 2.1)).
+  - Ingestion supports: shared V1 message validation; duplicate detection and conflicting `msg_id` handling; capture-time ordering, including delayed VLM responses; VLM request/response linking and failure reporting; camera-gap detection; explicit per-session time-basis selection; wall-time-only and mixed-time sessions reported clearly as unsupported; non-finite capture timestamps rejected.
+  - Graph supports: session, track, sighting, location-claim and event nodes; typed and validated relationships; track lifecycle and status handling; camera gaps recorded without marking objects as disappeared; `video_t_s` and `t_capture_mono_ns` time bases.
+- 2026-12-06 tests: graph 83 passed; ingestion 43 passed; shared contract 20 passed. Real Person A handoff (`run-20261205-testvideo-02`): 236 accepted, 0 rejected; 7/7 VLM answers linked; session basis `video_t_s`.
+- 2026-12-06 remains: no database or prototype integration yet; Stage 2.2 not started.
+- 2026-12-06 changed: implemented and reviewed Stage 2.2, batch graph construction (`memory/build_graph.py`): `build_graph(IngestResult)` builds a `MemoryGraph` plus a build report.
+  - Creates session, track, sighting, location-claim, event and VLM-answer structures; preserves VLM request/answer links; keeps diagnostic messages (sensor status, errors) separate from sightings; records camera gaps without treating them as object disappearances.
+  - Track identity is conservative: class changes and ambiguous appearance events never automatically split an open track. Class changes and appearance events dated after the last detection are reported as `track_identity_ambiguous`; repeated appearance events at or before the last detection are reported as `repeated_appeared_event`. A new track instance follows only a closed one.
+  - The build report separates validity (`ok`: the graph refused no change) from information completeness (`complete`: every accepted piece of information is in the graph).
+- 2026-12-06 tests: memory 233 passed (graph 101, ingestion 43, build 89); shared contract 20 passed. Real handoff (`run-20261205-testvideo-02`): 236 accepted, 0 rejected; 472 nodes, 465 edges; 7/7 VLM answers linked; `complete` and `ok` true.
+- 2026-12-06 remains: Stage 2.2 committed and pushed on `b/memory` at commit `4874020`, awaiting PR review and merge; Stage 2.3 not started.
