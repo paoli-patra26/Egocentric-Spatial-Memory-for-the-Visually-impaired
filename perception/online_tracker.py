@@ -51,8 +51,13 @@ def same_family(a, b):
 @dataclass
 class Frame:
     index: int
-    t: float                 # video_t_s
+    t: float                 # seconds on the session timeline: video_t_s for video; monotonic s since start (live)
     image: Optional[object]  # BGR ndarray, or None while the camera is unavailable (gap)
+    capture: Optional[dict] = None  # contract capture-time fields for messages about this frame
+
+    def __post_init__(self):
+        if self.capture is None:  # prerecorded video: video_t_s only (decision 3)
+            self.capture = {"video_t_s": self.t}
 
 
 class VideoFrameSource:
@@ -172,11 +177,13 @@ class Track:
     id: int
     first_t: float
     first_frame: int
+    first_capture: dict = None         # contract capture fields of the first sample
     votes: Counter = field(default_factory=Counter)
     samples: int = 0
     max_conf: float = 0.0
     last_t: float = 0.0
     last_frame: int = 0
+    last_capture: dict = None          # contract capture fields of the latest sample
     last_box: list = None
     last_conf: float = 0.0
     last_image: object = None          # frame image where it was last seen (for a VLM look)
@@ -185,6 +192,9 @@ class Track:
     missing_s: float = 0.0
     confirmed: bool = False
     closed: bool = False
+    end: Optional[str] = None          # why it closed: "disappeared" (event sent) or "cancelled" (nothing sent)
+    episode: int = 1                   # 2, 3, ... when the same ByteTrack id returns after a disappeared event
+    reopened: int = 0                  # times a cancelled disappearance was undone because the id came back
 
     @property
     def label(self):
@@ -198,6 +208,11 @@ class TrackLifecycle:
       {"type": "appeared", "track": Track}
       {"type": "disappeared", "track": Track, "evidence": {...}, "priority": float, "t": decided_t, "frame": ...}
       {"type": "cancelled", "track": Track, "reason": str}   (local log only; no message)
+      {"type": "reopened", "track": Track}   a cancelled track's id came back: same object, no new event
+    A ByteTrack id can come back after this lifecycle closed it (ByteTrack keeps lost tracks for 30 processed
+    frames, ~7 s at a live ~4 fps, longer than the 4 s grace). If the disappearance had been CANCELLED, nothing
+    was sent, so the track is reopened silently. If an object_disappeared event WAS sent, the return is a new
+    appearance (a new episode of that id) and gets a new object_appeared.
     Missing time only counts while the camera is available: call pause() at a gap and update() resumes.
     """
 
@@ -211,6 +226,7 @@ class TrackLifecycle:
         self.prev_t = None
         self.paused = False
         self.now_t = None
+        self.now_capture = None
 
     # -- gaps
     def pause(self):
@@ -218,21 +234,30 @@ class TrackLifecycle:
         self.paused = True
 
     # -- main step
-    def update(self, t, frame_idx, dets, persons=(), image=None):
+    def update(self, t, frame_idx, dets, persons=(), image=None, capture=None):
+        """t: seconds on the session timeline. capture: contract capture fields of this sample
+        (default {"video_t_s": t}; live sources pass t_capture_mono_ns + t_capture_wall)."""
+        capture = capture if capture is not None else {"video_t_s": t}
         dt = 0.0 if (self.prev_t is None or self.paused) else max(0.0, t - self.prev_t)
-        self.prev_t, self.paused, self.now_t = t, False, t
+        self.prev_t, self.paused, self.now_t, self.now_capture = t, False, t, capture
         out = []
         seen = set()
         for d in dets:
             tr = self.tracks.get(d.track_id)
-            if tr is None or tr.closed:
-                tr = Track(d.track_id, first_t=t, first_frame=frame_idx)
+            if tr is not None and tr.closed and tr.end == "cancelled":
+                tr.closed, tr.end, tr.missing_s = False, None, 0.0  # same object back: memory was never told
+                tr.reopened += 1
+                out.append({"type": "reopened", "track": tr})
+            elif tr is None or tr.closed:
+                episode = tr.episode + 1 if tr is not None else 1
+                tr = Track(d.track_id, first_t=t, first_frame=frame_idx, first_capture=capture, episode=episode)
                 self.tracks[d.track_id] = tr
             seen.add(tr.id)
             tr.votes[d.label] += d.conf
             tr.samples += 1
             tr.max_conf = max(tr.max_conf, d.conf)
             tr.last_t, tr.last_frame, tr.last_box, tr.last_conf, tr.last_image = t, frame_idx, d.box, d.conf, image
+            tr.last_capture = capture
             tr.missing_s = 0.0
             tr.history.append((t, d.box))
             while tr.history and tr.history[0][0] < t - HISTORY_S:
@@ -254,6 +279,7 @@ class TrackLifecycle:
                 continue
             out.append(self._decide(tr, t, frame_idx, seen))
             tr.closed = True  # the caller may still use tr.last_image (VLM look), then clears it
+            tr.end = out[-1]["type"]  # "disappeared" or "cancelled"
         return out
 
     def visible(self):
@@ -261,13 +287,13 @@ class TrackLifecycle:
         return [tr for tr in self.tracks.values()
                 if tr.confirmed and not tr.closed and tr.last_t == self.now_t]
 
-    def finish(self):
-        """End of video: cancel every pending disappearance (video end is a visibility gap, not evidence)."""
+    def finish(self, reason="end_of_video"):
+        """End of video / live session: cancel every pending disappearance (a visibility gap, not evidence)."""
         out = []
         for tr in self.tracks.values():
             if tr.confirmed and not tr.closed and tr.missing_s > 0:
-                out.append({"type": "cancelled", "track": tr, "reason": "end_of_video"})
-                tr.closed = True
+                out.append({"type": "cancelled", "track": tr, "reason": reason})
+                tr.closed, tr.end = True, "cancelled"
         return out
 
     # -- decision
@@ -301,10 +327,18 @@ class TrackLifecycle:
             "evidence": {
                 "track_id": tr.id, "track_end": kind, "near_person": near_person, "at_edge": at_edge,
                 "scene_in_view": scene_in_view, "camera_shift": round(shift, 3), "track_samples": tr.samples,
-                "missing_video_s": round(tr.missing_s, 3), "last_seen_frame": tr.last_frame,
-                "decided_at_video_t_s": round(t, 4),
+                **self._timing_evidence(tr, t),
             },
         }
+
+    def _timing_evidence(self, tr, t):
+        """Video: missing_video_s + decided_at_video_t_s (unchanged). Live: missing_s + decided_at_mono_ns."""
+        cap = self.now_capture or {"video_t_s": t}
+        if "video_t_s" in cap:
+            return {"missing_video_s": round(tr.missing_s, 3), "last_seen_frame": tr.last_frame,
+                    "decided_at_video_t_s": round(t, 4)}
+        return {"missing_s": round(tr.missing_s, 3), "last_seen_frame": tr.last_frame,
+                "decided_at_mono_ns": cap["t_capture_mono_ns"]}
 
     def _camera_shift(self, t0, t1, exclude=()):
         """Median movement of other object tracks between t0 and t1 (handheld camera motion); (0, 0) if unknown."""

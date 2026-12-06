@@ -165,6 +165,47 @@ class TestLifecycle(unittest.TestCase):
         self.assertEqual(types(out), [("disappeared", 1, "uncertain_disappearance")])
         self.assertLess(out[0]["evidence"]["missing_video_s"], 4.5)
 
+    def test_cancelled_track_that_returns_is_reopened_without_a_second_appearance(self):
+        # the live 'track 32' case: two bottles; 32 vanishes while 41 is visible (cancelled), then ByteTrack
+        # brings id 32 back -> same object, nothing was sent about it, so no new object_appeared
+        lc = TrackLifecycle()
+        other = [0.7, 0.4, 0.8, 0.6]
+        out = run(lc, 0.0, 2.0, lambda t: [Det(32, "bottle", 0.6, BOTTLE), Det(41, "bottle", 0.6, other)])
+        out += run(lc, 2.0, 6.5, lambda t: [Det(41, "bottle", 0.6, other)])
+        self.assertIn(("cancelled", 32, "same_class_still_visible"), types(out))
+        back = run(lc, 6.5, 8.0, lambda t: [Det(32, "bottle", 0.6, BOTTLE), Det(41, "bottle", 0.6, other)])
+        self.assertEqual(types(back), [("reopened", 32, None)])
+        appeared = [o for o in out + back if o["type"] == "appeared" and o["track"].id == 32]
+        self.assertEqual(len(appeared), 1)                          # never a duplicate object_appeared
+        tr = lc.tracks[32]
+        self.assertFalse(tr.closed)
+        self.assertEqual((tr.episode, tr.reopened, tr.first_t), (1, 1, 0.0))
+        self.assertIn(tr, lc.visible())
+
+    def test_reopened_track_can_still_disappear_later(self):
+        lc = TrackLifecycle()
+        run(lc, 0.0, 2.0, lambda t: [Det(32, "bottle", 0.6, BOTTLE), Det(9, "cup", 0.6, BOOK)])
+        run(lc, 2.0, 2.5, lambda t: [Det(9, "cup", 0.6, BOOK)])
+        lc.finish()                                                 # e.g. an earlier cancel (end of segment)
+        self.assertEqual(lc.tracks[32].end, "cancelled")
+        out = run(lc, 2.5, 3.5, lambda t: [Det(32, "bottle", 0.6, BOTTLE), Det(9, "cup", 0.6, BOOK)])
+        self.assertEqual(types(out), [("reopened", 32, None)])
+        out = run(lc, 3.5, 8.0, lambda t: [Det(9, "cup", 0.6, BOOK)])
+        self.assertEqual([(o["type"], o["track"].id) for o in out], [("disappeared", 32)])
+
+    def test_genuine_reappearance_after_a_disappearance_is_a_new_episode(self):
+        lc = TrackLifecycle()
+        out = run(lc, 0.0, 2.0, lambda t: [Det(7, "bottle", 0.6, BOTTLE)])
+        out += run(lc, 2.0, 6.5, lambda t: [])
+        self.assertEqual(types(out), [("appeared", 7, None), ("disappeared", 7, "uncertain_disappearance")])
+        first = lc.tracks[7]
+        self.assertEqual((first.end, first.episode), ("disappeared", 1))
+        back = run(lc, 6.5, 8.0, lambda t: [Det(7, "bottle", 0.6, BOTTLE)])
+        self.assertEqual(types(back), [("appeared", 7, None)])     # a new appearance IS reported
+        second = lc.tracks[7]
+        self.assertIsNot(second, first)
+        self.assertEqual((second.episode, second.first_t, second.closed), (2, 6.5, False))
+
     def test_end_of_video_cancels_pending(self):
         lc = TrackLifecycle()
         run(lc, 0.0, 2.0, lambda t: [Det(1, "bottle", 0.6, BOTTLE), Det(2, "book", 0.6, BOOK)])
