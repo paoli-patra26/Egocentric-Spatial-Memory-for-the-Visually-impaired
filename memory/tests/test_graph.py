@@ -17,9 +17,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from memory.graph import (  # noqa: E402
-    DUPLICATE_EDGE_TYPES, EDGE_TYPES, OBJECT_BASES, SEEN_STATES, STRUCTURAL_EDGE_TYPES, EventKey, GraphConfig,
-    GraphError, LocationClaimKey, MemoryGraph, ObjectKey, ObjectNode, SessionKey, SightingKey, TrackKey,
-    VlmAnswerKey,
+    DUPLICATE_EDGE_TYPES, EDGE_TYPES, OBJECT_BASES, SEEN_STATES, SPATIAL_RELATIONS, STRUCTURAL_EDGE_TYPES, EventKey,
+    GraphConfig, GraphError, LocationClaimKey, MemoryGraph, ObjectKey, ObjectNode, PlaceKey, PlaceNode, SessionKey,
+    SightingKey, SpatialRelationKey, SpatialRelationNode, TrackKey, VlmAnswerKey, detector_frame,
+    FRAME_IDENTITIES,
 )
 
 S1 = "run-20261205-testvideo-02"
@@ -597,6 +598,20 @@ class EdgeTests(unittest.TestCase):
         self.g.add_edge("EVENT_DUPLICATE_OF", ev2, self.ev)
         ans2 = self.g.add_vlm_answer(VlmAnswerKey(S1, "obs-000010"), 1.0, "ev-000001", 1).key
         self.g.add_edge("ANSWER_DUPLICATE_OF", ans2, self.ans)
+        place = self.g.add_place(S1, "loc_table_1").key  # Stage 2.4
+        vlm_sighting(self.g, "obs-000011", self.b, 1.0)
+        claim = self.g.add_location_claim(LocationClaimKey(S1, "obs-000011", self.b), 1.0, "ON", "vlm_text",
+                                          location_id="loc_table_1", text="on the table").key
+        self.g.add_edge("AT_PLACE", claim, place)
+        anchor = {"location_id": "loc_table_1", "relation": "ON", "basis": "manual"}
+        moved = self.g.add_event(EventKey(S1, "ev-000003"), "object_moved", 1.0,
+                                 meta={"from_location": anchor, "to_location": anchor}).key
+        self.g.add_edge("EVENT_FROM_PLACE", moved, place)
+        self.g.add_edge("EVENT_TO_PLACE", moved, place)
+        shared = [self.g.add_sighting(SightingKey(S1, "obs-000020", k), 1.0, "observed", "bottle", "visible",
+                                      "tracker", bbox=[0.4, 0.5, 0.5, 0.7], meta={"frame_id": 30}).key
+                  for k in (self.a, self.b)]  # one detector frame reporting both
+        self.g.add_spatial_relation(SpatialRelationKey(S1, "co_visible", self.a, self.b), shared)  # INVOLVES
         self.assertEqual({e.type for e in self.g.edges()}, set(EDGE_TYPES))
         for e in self.g.edges():
             src_kind, dst_kind = EDGE_TYPES[e.type]
@@ -606,11 +621,12 @@ class EdgeTests(unittest.TestCase):
     def test_structural_edges_cannot_be_added_by_hand(self):
         for etype, s, t in (("SEEN_IN", self.sig, self.b), ("IN_SESSION", self.a, SessionKey(S1)),
                             ("CLAIMS_LOCATION", self.vlm, self.loc), ("IN_ANSWER", self.sig, self.ans),
-                            ("INSTANCE_OF", self.a, ObjectKey(S1, 7, 1))):
+                            ("INSTANCE_OF", self.a, ObjectKey(S1, 7, 1)),
+                            ("INVOLVES", SpatialRelationKey(S1, "co_visible", self.a, self.b), self.a)):
             with self.subTest(etype=etype), self.assertRaises(GraphError):
                 self.g.add_edge(etype, s, t)
         self.assertEqual(STRUCTURAL_EDGE_TYPES,
-                         {"SEEN_IN", "IN_SESSION", "CLAIMS_LOCATION", "IN_ANSWER", "INSTANCE_OF"})
+                         {"SEEN_IN", "IN_SESSION", "CLAIMS_LOCATION", "IN_ANSWER", "INSTANCE_OF", "INVOLVES"})
         self.assertEqual(DUPLICATE_EDGE_TYPES, {"EVENT_DUPLICATE_OF", "ANSWER_DUPLICATE_OF"})
 
     def test_structural_edges_match_their_keys(self):
@@ -1414,6 +1430,198 @@ class DuplicateEdgeTests(unittest.TestCase):
                                evidence={"track_end": "lost"}).key
         with self.assertRaises(GraphError):
             self.g.add_edge("EVENT_DUPLICATE_OF", far, self.e1)
+
+
+# ------------------------------------------------------------------ places and spatial relations (Stage 2.4)
+class SpatialGraphTests(unittest.TestCase):
+    def setUp(self):
+        self.g = MemoryGraph()
+        self.g.add_session(S1, VIDEO)
+        self.a = self.g.open_track(S1, 7).key
+        self.b = self.g.open_track(S1, 40).key
+        self.c = self.g.open_track(S1, 41).key
+        for k in (self.a, self.b, self.c):  # one shared frame (frame_id 30) for all three, sent per track
+            self.framed(f"obs-1{k.track_id:05d}", k, 1.0, 30)
+        self.framed("obs-200007", self.a, 2.0, 60)  # a alone in this frame
+
+    def sig(self, k, t=1.0):
+        return SightingKey(S1, f"obs-1{k.track_id:05d}" if t == 1.0 else f"obs-2{k.track_id:05d}", k)
+
+    def claim(self, k, msg, location_id="loc_table_1", t=1.0, relation="ON"):
+        vlm_sighting(self.g, msg, k, t)
+        return self.g.add_location_claim(LocationClaimKey(S1, msg, k), t, relation, "vlm_text",
+                                         location_id=location_id, text="on the table").key
+
+    def test_place_key_rules(self):
+        self.assertEqual(str(PlaceKey(S1, "loc_table_1")), f"plc:{S1}:loc_table_1")
+        for bad in ("unknown", "", 5, None):
+            with self.subTest(location_id=bad), self.assertRaises(GraphError):
+                PlaceKey(S1, bad)
+        with self.assertRaises(GraphError):
+            self.g.add_place(S2, "loc_table_1")  # no such session
+        self.assertIsInstance(self.g.add_place(S1, "loc_table_1"), PlaceNode)
+        with self.assertRaises(GraphError):
+            self.g.add_place(S1, "loc_table_1")  # once
+        self.assertEqual([n.key for n in self.g.places_in(S1)], [PlaceKey(S1, "loc_table_1")])
+
+    def test_relation_key_rules(self):
+        key = SpatialRelationKey(S1, "co_visible", self.a, self.b)
+        self.assertEqual(str(key), f"spr:{S1}:co_visible:7#1~40#1")
+        bad = [("co_visible", self.b, self.a, ""), ("co_visible", self.a, self.a, ""),
+               ("near", self.a, self.b, ""), ("co_visible", self.a, self.b, "loc_table_1"),
+               ("same_place", self.a, self.b, ""), ("same_place", self.a, self.b, "unknown"),
+               ("co_visible", self.a, TrackKey(S2, 40, 1), "")]
+        for relation, a, b, place in bad:
+            with self.subTest(relation=relation, a=a, b=b, place=place), self.assertRaises(GraphError):
+                SpatialRelationKey(S1, relation, a, b, place)
+        self.assertEqual(dict(SPATIAL_RELATIONS), {"co_visible": "observed", "same_place": "inferred"})
+
+    def test_co_visible_is_derived_from_shared_frames(self):
+        rel = self.g.add_spatial_relation(SpatialRelationKey(S1, "co_visible", self.a, self.b),
+                                          [self.sig(self.b), self.sig(self.a)], {"note": ["x"]})
+        self.assertIsInstance(rel, SpatialRelationNode)
+        self.assertEqual((rel.status, rel.first_t, rel.last_t, rel.support), ("observed", 1.0, 1.0, 1))
+        self.assertEqual(rel.evidence, (self.sig(self.a), self.sig(self.b)))  # sorted
+        self.assertEqual(sorted(e.target for e in self.g.edges_from(rel.key, "INVOLVES")), [self.a, self.b])
+        with self.assertRaises(TypeError):
+            rel.detail["note"] = 1  # frozen
+        self.assertEqual(self.g.spatial_relations_in(S1, "same_place"), [])
+        self.assertEqual([n.key for n in self.g.spatial_relations_in(S1)], [rel.key])
+
+    def test_co_visible_evidence_is_refused_unless_it_proves_a_shared_frame(self):
+        key = SpatialRelationKey(S1, "co_visible", self.a, self.b)
+        vlm_sighting(self.g, "obs-000009", self.b, 2.0)
+        claim = self.claim(self.a, "obs-000010")
+        before = (len(self.g.nodes()), len(self.g.edges()))
+        bad = {"a alone at 2.0": [self.sig(self.a), self.sig(self.b), self.sig(self.a, 2.0)],
+               "vlm sighting": [self.sig(self.a, 2.0), SightingKey(S1, "obs-000009", self.b)],
+               "third track": [self.sig(self.a), self.sig(self.b), self.sig(self.c)],
+               "claim key": [claim], "missing node": [SightingKey(S1, "obs-999999", self.a)],
+               "duplicate": [self.sig(self.a), self.sig(self.a), self.sig(self.b)],
+               "empty": [], "not a list": self.sig(self.a)}
+        for why, evidence in bad.items():
+            with self.subTest(why), self.assertRaises(GraphError):
+                self.g.add_spatial_relation(key, evidence)
+        self.assertEqual((len(self.g.nodes()), len(self.g.edges())), before)  # nothing half-added
+        self.g.add_spatial_relation(key, [self.sig(self.a), self.sig(self.b)])
+        with self.assertRaises(GraphError):
+            self.g.add_spatial_relation(key, [self.sig(self.a), self.sig(self.b)])  # once
+
+    def test_co_visible_refuses_non_seen_states(self):
+        k = self.g.open_track(S1, 50).key
+        self.g.add_sighting(SightingKey(S1, "obs-100050", k), 1.0, "observed", "cup", "out_of_frame", "tracker")
+        with self.assertRaises(GraphError):
+            self.g.add_spatial_relation(SpatialRelationKey(S1, "co_visible", self.a, k),
+                                        [self.sig(self.a), SightingKey(S1, "obs-100050", k)])
+
+    def test_same_place_needs_the_place_and_claims_of_both_naming_it(self):
+        ca, cb = self.claim(self.a, "obs-000010"), self.claim(self.b, "obs-000011", t=1.0)
+        other = self.claim(self.c, "obs-000012", location_id="loc_shelf_2")
+        elsewhere = self.claim(self.b, "obs-000013", location_id="loc_shelf_2", t=2.0)
+        key = SpatialRelationKey(S1, "same_place", self.a, self.b, "loc_table_1")
+        with self.assertRaises(GraphError):
+            self.g.add_spatial_relation(key, [ca, cb])  # the place does not exist yet
+        self.g.add_place(S1, "loc_table_1")
+        for evidence in ([ca], [ca, other], [ca, self.sig(self.b)], [ca, elsewhere], [ca, cb, elsewhere]):
+            with self.subTest(evidence=evidence), self.assertRaises(GraphError):
+                self.g.add_spatial_relation(key, evidence)
+        rel = self.g.add_spatial_relation(key, [cb, ca], {"basis": "same_capture_time"})
+        self.assertEqual((rel.status, rel.support, rel.evidence), ("inferred", 2, (ca, cb)))
+        self.assertEqual(rel.detail["basis"], "same_capture_time")
+
+    def test_place_edges_must_match_the_named_anchor(self):
+        place = self.g.add_place(S1, "loc_table_1").key
+        shelf = self.claim(self.a, "obs-000010", location_id="loc_shelf_2")
+        vlm_sighting(self.g, "obs-000011", self.b, 1.0)
+        described = self.g.add_location_claim(LocationClaimKey(S1, "obs-000011", self.b), 1.0, "ON", "vlm_text",
+                                              text="on a table").key
+        for claim in (shelf, described):
+            with self.subTest(claim=claim), self.assertRaises(GraphError):
+                self.g.add_edge("AT_PLACE", claim, place)
+        unknown = {"location_id": "unknown", "relation": "UNKNOWN", "basis": "unknown"}
+        ev = self.g.add_event(EventKey(S1, "ev-000001"), "object_appeared", 1.0, meta={"to_location": unknown}).key
+        for edge in ("EVENT_TO_PLACE", "EVENT_FROM_PLACE"):  # names no anchor / has no from_location
+            with self.subTest(edge=edge), self.assertRaises(GraphError):
+                self.g.add_edge(edge, ev, place)
+        rel = self.g.add_spatial_relation(SpatialRelationKey(S1, "co_visible", self.a, self.b),
+                                          [self.sig(self.a), self.sig(self.b)])
+        with self.assertRaises(GraphError):  # INVOLVES is structural: the graph adds it itself
+            self.g.add_edge("INVOLVES", rel.key, self.c)
+
+    def test_location_claims_follow_the_contract_rules(self):
+        vlm_sighting(self.g, "obs-000020", self.a, 1.0)
+        key = LocationClaimKey(S1, "obs-000020", self.a)
+        bad = [("UNKNOWN", "unknown", "loc_table_1", None), ("ON", "unknown", "unknown", None),
+               ("UNKNOWN", "unknown", "unknown", "somewhere"), ("ON", "vlm_text", "unknown", None),
+               ("ON", "vlm_text", "unknown", "")]
+        for relation, basis, location_id, text in bad:
+            with self.subTest(relation=relation, basis=basis, location_id=location_id, text=text), \
+                    self.assertRaises(GraphError):
+                self.g.add_location_claim(key, 1.0, relation, basis, location_id=location_id, text=text)
+        c = self.g.add_location_claim(key, 1.0, "NEAR", "detector_geometry")  # relation only: allowed
+        self.assertEqual((c.location_id, c.relation, c.text), ("unknown", "NEAR", None))
+
+    def framed(self, msg, k, t, frame_id="absent", component="tracker", model=None):
+        meta = {} if frame_id == "absent" else {"frame_id": frame_id}
+        if model is not None:
+            meta["source_model"] = model
+        return self.g.add_sighting(SightingKey(S1, msg, k), t, "observed", "cup", "visible", component,
+                                   bbox=[0.4, 0.5, 0.5, 0.7], meta=meta).key
+
+    def test_detector_frame_identity(self):
+        tracker = '["tracker", null]'
+        cases = {30: (3.0, "frame_id", tracker, 30), 0: (3.0, "frame_id", tracker, 0),
+                 "absent": (3.0, "same_message", "obs-300001"),
+                 None: (3.0, "same_message", "obs-300001"), "30": (3.0, "same_message", "obs-300001"),
+                 True: (3.0, "same_message", "obs-300001"), -1: (3.0, "same_message", "obs-300001")}
+        for i, (fid, expected) in enumerate(cases.items()):
+            with self.subTest(frame_id=fid):
+                k = self.g.open_track(S1, 100 + i).key
+                node = self.g.get(self.framed("obs-300001", k, 3.0, fid))
+                self.assertEqual(detector_frame(node), expected)
+                self.assertIn(detector_frame(node)[1], FRAME_IDENTITIES)
+
+    def test_frame_ids_are_only_compared_within_one_sender(self):
+        f = self.framed
+        key = SpatialRelationKey(S1, "co_visible", self.a, self.b)
+        senders = {"detector vs tracker": (("detector", None), ("tracker", None)),
+                   "different models": (("tracker", "yolo_world_ego.pt"), ("tracker", "yolo26n.pt")),
+                   "model absent vs empty": (("tracker", None), ("tracker", ""))}
+        for i, (why, (sa, sb)) in enumerate(senders.items()):
+            with self.subTest(why):
+                evidence = [f(f"obs-40{i}001", self.a, 8.0 + i, 240, *sa),
+                            f(f"obs-40{i}002", self.b, 8.0 + i, 240, *sb)]
+                nodes = [self.g.get(k) for k in evidence]
+                self.assertNotEqual(detector_frame(nodes[0]), detector_frame(nodes[1]))
+                with self.assertRaises(GraphError):  # equal frame_id and time, but two senders' counters
+                    self.g.add_spatial_relation(key, evidence)
+        same = [f("obs-409001", self.a, 12.0, 360, "detector", "m.pt"),
+                f("obs-409002", self.b, 12.0, 360, "detector", "m.pt")]
+        self.assertEqual(self.g.add_spatial_relation(key, same).support, 1)  # one sender, split over two messages
+
+    def test_co_visible_needs_the_same_frame_not_just_the_same_time(self):
+        key = SpatialRelationKey(S1, "co_visible", self.a, self.b)
+        f = self.framed
+        ids = {"different frame_ids": [f("obs-300001", self.a, 3.0, 90), f("obs-300002", self.b, 3.0, 91)],
+               "one frame_id missing": [f("obs-300003", self.a, 4.0, 120), f("obs-300004", self.b, 4.0)],
+               "two messages, no frame_id": [f("obs-300005", self.a, 5.0), f("obs-300006", self.b, 5.0)]}
+        for why, evidence in ids.items():
+            with self.subTest(why), self.assertRaises(GraphError):
+                self.g.add_spatial_relation(key, evidence)
+        same_id = [self.framed("obs-300007", self.a, 6.0, 180), self.framed("obs-300008", self.b, 6.0, 180)]
+        same_msg = [self.framed("obs-300009", self.a, 7.0), self.framed("obs-300009", self.b, 7.0)]
+        rel = self.g.add_spatial_relation(key, same_id + same_msg)
+        self.assertEqual((rel.support, rel.first_t, rel.last_t), (2, 6.0, 7.0))
+
+    def test_spatial_relation_cannot_cross_sessions(self):
+        self.g.add_session(S2, VIDEO)
+        far = self.g.open_track(S2, 7).key
+        seen(self.g, "obs-100007", far, 1.0)
+        with self.assertRaises(GraphError):
+            SpatialRelationKey(S1, "co_visible", self.a, far)
+        with self.assertRaises(GraphError):
+            self.g.add_spatial_relation(SpatialRelationKey(S2, "co_visible", far, TrackKey(S2, 40, 1)),
+                                        [SightingKey(S2, "obs-100007", far)])
 
 
 class IsolationTests(unittest.TestCase):
