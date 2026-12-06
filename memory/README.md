@@ -15,6 +15,7 @@ under `memory/data/`).
 | `objects.py` | 2.3 | `resolve_objects(BuildResult)` / `build_memory(IngestResult)`: memory-level objects over track instances, `POSSIBLY_SAME_AS` identity links with reasons, and time views `object_state` / `object_history`. |
 | `spatial.py` | 2.4 | `resolve_spatial(...)` / `build_spatial_memory(IngestResult)`: places named by perception, evidence-checked spatial relations (`co_visible`, `same_place`), location views `location_at` / `location_history`, and `spatial_facts` for later retrieval. |
 | `retrieval.py` | 3 | `Retriever.ask(question)` / `retrieve(RetrievalQuery)`: read-only retrieval of objects, events, presence over time and location claims, with cited evidence, ambiguity and caveat flags for Stage 4. See [RETRIEVAL.md](RETRIEVAL.md). |
+| `qa.py` | 4 | `QAEngine.answer(question)`: deterministic, evidence-grounded answers through Stage 3 retrieval; every claim cites its own evidence, uncertainty is stated as caveats, vague questions get a clarification question. See [QA.md](QA.md). |
 | `tests/` | | `python -m unittest discover -s memory/tests` |
 
 ## Building a graph
