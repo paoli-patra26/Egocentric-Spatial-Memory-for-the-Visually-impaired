@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spatial Memory Assistant</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#question">Skip to the question box</a>
+
+  <header class="top">
+    <div class="brand">
+      <span class="logo" aria-hidden="true"></span>
+      <div>
+        <h1>Spatial Memory Assistant</h1>
+        <p class="sub">Event-triggered VLM · Dynamic GraphRAG · Evidence-grounded answers</p>
+      </div>
+    </div>
+    <div class="conn">
+      <span id="mode-badge" class="badge" role="status" aria-live="polite">Connecting…</span>
+      <button id="settings-btn" class="ghost" aria-expanded="false" aria-controls="settings">API</button>
+    </div>
+  </header>
+
+  <div id="demo-banner" class="banner" hidden role="note">
+    <strong>Demonstration mode.</strong> No backend is connected, so this page shows <em>sample data</em>
+    shaped like the real Stage 4 answers. Nothing here is live.
+  </div>
+
+  <form id="settings" class="settings" hidden>
+    <label for="api-base">Backend API base URL</label>
+    <input id="api-base" type="url" placeholder="http://127.0.0.1:8000" autocomplete="off">
+    <button type="submit">Connect</button>
+    <button type="button" id="use-demo" class="ghost">Use demo mode</button>
+  </form>
+
+  <ol class="pipeline" aria-label="How an answer is produced">
+    <li>Camera / Perception</li><li>Observations</li><li>Spatial Memory</li><li>GraphRAG Retrieval</li>
+    <li>Evidence-grounded Answer</li>
+  </ol>
+
+  <main class="grid">
+    <section class="card ask" aria-labelledby="ask-h">
+      <h2 id="ask-h">Ask your memory</h2>
+      <form id="ask-form" class="ask-form">
+        <label for="question" class="sr">Your question</label>
+        <input id="question" name="question" type="text" autocomplete="off"
+               placeholder="Where did I last see my keys?" required>
+        <button id="ask-btn" type="submit">Ask</button>
+      </form>
+      <div class="examples" role="group" aria-label="Example questions">
+        <button type="button" class="chip">Where did I last see my keys?</button>
+        <button type="button" class="chip">What objects were near the desk?</button>
+        <button type="button" class="chip">Where was my bottle last observed?</button>
+        <button type="button" class="chip">Did I see my bag before or after my phone?</button>
+      </div>
+      <div id="answer" class="answer" aria-live="polite">
+        <p class="empty">Ask a question. Every answer shows the observations it is based on.</p>
+      </div>
+    </section>
+
+    <section class="card evidence" aria-labelledby="ev-h">
+      <h2 id="ev-h">Why this answer</h2>
+      <div id="evidence"><p class="empty">The evidence behind an answer appears here.</p></div>
+    </section>
+
+    <section class="card status" aria-labelledby="st-h">
+      <h2 id="st-h">Live perception</h2>
+      <dl id="status" class="kv"></dl>
+    </section>
+
+    <section class="card obs" aria-labelledby="ob-h">
+      <h2 id="ob-h">Recent observations</h2>
+      <ol id="observations" class="timeline"></ol>
+    </section>
+
+    <section class="card mem" aria-labelledby="mem-h">
+      <h2 id="mem-h">Spatial memory</h2>
+      <p class="hint">Only relations recorded in the memory graph are drawn. "Same frame" means seen in the same
+        camera frame, not that the objects were close together.</p>
+      <div id="memory"></div>
+    </section>
+  </main>
+
+  <footer class="foot">Answers describe the <strong>last observation</strong>, not where something is now.</footer>
+
+  <script src="demo-data.js"></script>
+  <script src="api.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
